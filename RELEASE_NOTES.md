@@ -1,5 +1,9 @@
 # 1Cleaner for Mac — Release Notes
 
+## 1.4.1
+
+- On smaller screens the last categories in the sidebar no longer show through the line below them.
+
 ## 1.4.0
 
 New:

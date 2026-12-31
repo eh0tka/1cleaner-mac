@@ -12,7 +12,7 @@ ID and notarized by Apple. macOS 14 or later, Apple silicon and Intel. 17 langua
 
 ![Dashboard](docs/images/dashboard.jpg)
 
-*The dashboard is from the developer's own Mac; the other screenshots use the app's demo data.*
+*The screenshots use the app's demo data.*
 
 ## What it cleans
 

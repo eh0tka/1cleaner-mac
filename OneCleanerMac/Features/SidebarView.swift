@@ -4,7 +4,23 @@ struct SidebarView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
+        // Below the list, not over it: with more categories than fit, their rows would show through.
+        VStack(spacing: 0) {
+            list
+            Divider()
+            HStack(spacing: 8) {
+                BrandMark(size: 22)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("1Cleaner").font(.app(12, weight: .semibold))
+                    Text("by 1Buck Apps").font(.app(10)).foregroundStyle(Theme.secondaryText)
+                }
+                Spacer()
+            }
+            .padding(12)
+        }
+    }
+
+    private var list: some View {
         List(selection: Binding(get: { model.destination }, set: { model.navigate(to: $0) })) {
             Label {
                 Text("Dashboard")
@@ -58,17 +74,6 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) {
-            HStack(spacing: 8) {
-                BrandMark(size: 22)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("1Cleaner").font(.app(12, weight: .semibold))
-                    Text("by 1Buck Apps").font(.app(10)).foregroundStyle(Theme.secondaryText)
-                }
-                Spacer()
-            }
-            .padding(12)
-        }
     }
 }
 
