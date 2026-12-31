@@ -8,7 +8,7 @@ import Foundation
 /// `target` next to `Cargo.toml`, ...), so a folder that merely has the same name is never offered.
 /// The walk never enters a found build folder, `.git`, `~/Library`, tool homes or app bundles.
 struct ProjectScanner: Scanner {
-    var categories: [CategoryID] { [.projects, .worktrees, .largeFiles, .duplicates] }
+    var categories: [CategoryID] { [.projects, .worktrees, .toolchains, .largeFiles, .duplicates] }
 
     func scan(_ context: ScanContext) async -> [CategoryID: ScanOutput] {
         var walk = Walk(context: context)
@@ -32,16 +32,23 @@ struct ProjectScanner: Scanner {
         let projectByPath = Dictionary(projectInfos.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
 
         let projectItems: [CleanupItem?] = await Concurrency.map(artifacts, limit: 4) { artifact -> CleanupItem? in
-            let measurement = FileSizer.measure(artifact.path, progress: context.progress)
-            guard measurement.rootReadable, measurement.bytes > 0, let target = FileTarget(path: artifact.path) else {
+            // Dependency folders hold other people's files, test keys among them.
+            let isDependencies = ["node_modules", "Pods", ".build", ".venv", "venv"].contains(artifact.name)
+            var keyFile: String?
+            let measurement = FileSizer.measure(artifact.path, progress: context.progress) { entry in
+                if !isDependencies, keyFile == nil, ProtectedData.isKeyFile(entry.name) { keyFile = entry.name }
+            }
+            guard measurement.rootReadable, measurement.bytes > 0, var target = FileTarget(path: artifact.path) else {
                 return nil
             }
+            // A key a build writes after the scan stops the removal.
+            target.holdsNoKeys = !isDependencies && keyFile == nil
             let project = projectByPath[artifact.project]
             let lastActivity = project?.lastActivity
             let root = project?.root ?? artifact.project
-            // A `build` folder can hold scripts or icons someone committed there by mistake:
-            // with files git tracks inside it's Ask AI, and the row says how many.
-            let tracked = (artifact.path as NSString).lastPathComponent == "build" ? await Self.trackedFiles(in: artifact.path) : 0
+            // Any of these folders can hold files someone committed (for `build`; committed `Pods`
+            // or `node_modules` too, ): then it's Ask AI, and the row says how many.
+            let tracked = await Self.trackedFiles(in: artifact.path)
             var item = CleanupItem(
                 id: artifact.path,
                 category: .projects,
@@ -52,17 +59,23 @@ struct ProjectScanner: Scanner {
                         " · " + String(localized: "project changed \($0.relativeDescription)",
                                        comment: "Fact in a row's detail line; %@ is a relative date like '3 months ago'")
                     } ?? "")
-                    + (tracked > 0
-                        ? " · " + String(localized: "\(tracked) files in it are tracked by git",
+                    + (tracked ?? 0 > 0
+                        ? " · " + String(localized: "\(tracked ?? 0) files in it are tracked by git",
                                          comment: "Fact in a Project Builds row: the build folder holds files committed to git")
-                        : ""),
+                        : "")
+                    + (keyFile.map {
+                        " · " + String(localized: "holds \($0), which may exist nowhere else",
+                                       comment: "Fact in a Project Builds row; %@ is a key file's name like app-keypair.json")
+                    } ?? ""),
                 size: measurement.bytes,
                 removal: .trash([target]),
                 date: lastActivity,
                 // Never the home folder itself (`npm install` run in ~): adding it to the Safe List would hide everything.
                 projectPath: root == context.home ? nil : root
             )
-            if tracked > 0 { item.safetyLevel = .askAI }
+            // Also when git or a folder inside couldn't be read: nobody knows what is in there.
+            if tracked != 0 || measurement.unreadable > 0 { item.safetyLevel = .askAI }
+            if keyFile != nil { item.safetyLevel = .risky }
             return item
         }
 
@@ -93,7 +106,14 @@ struct ProjectScanner: Scanner {
             projects.notes.append(note)
             large.notes.append(note)
         }
-        return [.projects: projects, .worktrees: worktrees, .largeFiles: large, .duplicates: ScanOutput(items: duplicates)]
+        // A stopped walk hasn't seen every file that selects a version.
+        var toolchains = Task.isCancelled ? ScanOutput() : await ToolchainScanner.scan(
+            context, pins: walk.versionPins,
+            environments: walk.environments + artifacts.filter { $0.name == ".venv" || $0.name == "venv" }.map(\.path)
+        )
+        // A project that couldn't be read may need one of these versions.
+        if unreadable > 0, !toolchains.items.isEmpty { toolchains.notes = projects.notes }
+        return [.toolchains: toolchains, .projects: projects, .worktrees: worktrees, .largeFiles: large, .duplicates: ScanOutput(items: duplicates)]
     }
 
     /// Drops scan folders inside other scan folders.
@@ -231,15 +251,22 @@ struct ProjectScanner: Scanner {
     }
 
     /// Files inside `folder` that its repository tracks (`git ls-files`, which reads only git's index, run without
-    /// the repository's own programs); 0 outside a repository or without git.
-    static func trackedFiles(in folder: String) async -> Int {
+    /// the repository's own programs); 0 outside a repository, nil when git couldn't tell.
+    static func trackedFiles(in folder: String) async -> Int? {
+        var parent = (folder as NSString).deletingLastPathComponent
+        while !FileInfo.exists(parent + "/.git") {
+            guard parent != "/", !parent.isEmpty else { return 0 }
+            parent = (parent as NSString).deletingLastPathComponent
+        }
         guard let git = WorktreeFinder.git, let output = try? await ProcessRunner.run(
             git, WorktreeFinder.gitSafety + ["-C", (folder as NSString).deletingLastPathComponent, "ls-files", "-z", "--",
                                              (folder as NSString).lastPathComponent],
             timeout: .seconds(30), extraEnvironment: ["GIT_OPTIONAL_LOCKS": "0"]
-        ), output.succeeded else { return 0 }
+        ), output.succeeded else { return nil }
         return output.stdout.split(separator: "\0").count
     }
+
+    static let buildFolderNames = Walk.buildFolderNames
 
     /// Spotlight's "Last opened" date, when Spotlight indexed the file.
     static func lastOpened(_ path: String) -> Date? {
@@ -343,17 +370,54 @@ private struct Walk {
     /// Git repositories around the current path, outermost first. Duplicates inside a repository are project
     /// files (vendored code, assets) that the project needs at their paths, so they aren't offered.
     private var repositories: [String] = []
+    /// Folders a sync app keeps the same on other devices: their files aren't offered.
+    private var syncedFolders: [String] = []
     /// Main repositories seen by the walk, for their worktrees.
     var mainRepositories: [String] = []
+    /// Files that select a version of Node, Python, … for a project (`ToolchainScanner`).
+    var versionPins: [String] = []
+    /// Python environments outside the build folders found, under any name.
+    var environments: [String] = []
+    /// Safe List folders: nothing in them is offered, but their projects still need their versions.
+    private var safeFolders: [String] = []
+    private let hasVolta: Bool
     private var foundPaths = Set<String>()
 
     init(context: ScanContext) {
         self.context = context
+        hasVolta = FileInfo.exists(context.homePath(ToolchainScanner.voltaNode))
+    }
+
+    private mutating func noteVersions(_ entry: UnsafeMutablePointer<FTSENT>) {
+        let name = entry.name
+        if name == "pyvenv.cfg" {
+            environments.append((entry.path as NSString).deletingLastPathComponent)
+        } else if ToolchainScanner.isPin(name, path: entry.path) || hasVolta && name == "package.json" {
+            versionPins.append(entry.path)
+        }
+    }
+
+    /// Only what selects versions.
+    private mutating func noteVersions(inSafeFolder folder: String) {
+        FileSizer.walk(folder) { entry in
+            if Task.isCancelled { return .stop }
+            switch Int32(entry.pointee.fts_info) {
+            case FTS_D:
+                let name = entry.name
+                let ext = (name as NSString).pathExtension.lowercased()
+                return name == ".git" || name == "node_modules" || !name.hasPrefix(".") && Self.packageExtensions.contains(ext)
+                    ? .skip : .continue
+            case FTS_F, FTS_SL: noteVersions(entry)
+            default: break
+            }
+            return .continue
+        }
     }
 
     mutating func run(_ root: String) {
         var visited = 0
         let home = context.home
+        if ProtectedData.isInSyncedFolder(root) { syncedFolders = [root] }
         // A scan folder inside a git repository (or the repository itself), also on another disk: its files are
         // the project's files. The home folder and / themselves don't count (a dotfiles repository in ~).
         var folder = root
@@ -377,12 +441,14 @@ private struct Walk {
                 return visitDirectory(entry, home: home)
             case FTS_F:
                 guard let stat = entry.pointee.fts_statp?.pointee, Int64(stat.st_size) >= DuplicateFinder.minimumSize else {
+                    noteVersions(entry)
                     return .continue
                 }
                 let path = entry.path
                 // Files inside hidden folders (~/.codex, project .git, ...) are tool data, not the person's files.
                 let insideHidden = path.dropFirst(root.count).split(separator: "/").dropLast().contains { $0.hasPrefix(".") }
-                guard !insideHidden, !KnownLocations.isInSyncedHomeFolder(path, home: home) else { return .continue }
+                guard !insideHidden, !KnownLocations.isInSyncedHomeFolder(path, home: home),
+                      !syncedFolders.contains(where: { path.hasPrefix($0 + "/") }) else { return .continue }
                 // SF_DATALESS: the file lives only in iCloud; reading it to compare would download it.
                 if stat.st_flags & 0x4000_0000 == 0, !insideRepository(path) {
                     duplicateCandidates.append(DuplicateFinder.File(
@@ -395,6 +461,8 @@ private struct Walk {
                    !Self.installerExtensions.contains((path as NSString).pathExtension.lowercased()) {
                     largeFiles.append(LargeFile(path: path, size: Int64(stat.st_blocks) * 512))
                 }
+            case FTS_SL:
+                noteVersions(entry)
             case FTS_DNR, FTS_ERR:
                 unreadable += 1
             default:
@@ -403,6 +471,8 @@ private struct Walk {
             return .continue
         }
         context.progress.add(entries: visited % 4096)
+        for folder in safeFolders { noteVersions(inSafeFolder: folder) }
+        safeFolders = []
     }
 
     private mutating func insideRepository(_ path: String) -> Bool {
@@ -426,7 +496,10 @@ private struct Walk {
             return .skip
         }
         let path = entry.path
-        if context.safeFolders.contains(path) { return .skip }
+        if context.safeFolders.contains(path) {
+            safeFolders.append(path)
+            return .skip
+        }
         let parent = (path as NSString).deletingLastPathComponent
         // Go's downloaded modules (Package Caches), never the person's projects; ~/go/src may hold projects.
         if path == home + "/go/pkg" { return .skip }
@@ -444,11 +517,14 @@ private struct Walk {
             // A dependency folder that isn't a build folder here is still nothing to scan for projects.
             if name == "node_modules" { return .skip }
         }
+        if ProtectedData.isSyncedFolder(path) { syncedFolders.append(path) }
         if entry.pointee.fts_level <= 2 { context.progress.setFolder(PathDisplay.abbreviated(path)) }
         return .continue
     }
 
     static func isBuildFolder(name: String, path: String, parent: String) -> Bool {
+        // A repository of its own (a clone kept in `build`) is somebody's work.
+        if FileInfo.exists(path + "/.git") { return false }
         func has(_ file: String) -> Bool { FileInfo.exists(parent + "/" + file) }
         func hasGradle() -> Bool {
             has("build.gradle") || has("build.gradle.kts") || has("settings.gradle") || has("settings.gradle.kts")

@@ -14,7 +14,7 @@ struct ScanContext: Sendable {
     let progress: ScanProgress
     let now: Date
     let fullDiskAccess: Bool
-    /// Safe List folders: never entered by the walk, and nothing inside them is shown.
+    /// Safe List folders: nothing inside them is shown; the walk reads only which tool versions their projects need.
     var safeFolders: Set<String> = []
 
     func homePath(_ relative: String) -> String { home + "/" + relative }

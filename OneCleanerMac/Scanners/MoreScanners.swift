@@ -10,6 +10,12 @@ struct XcodeScanner: Scanner {
         var output = await LocationScanner(category: .xcode, locations: KnownLocations.xcode).scan(context)[.xcode]
             ?? ScanOutput()
         output.items = Self.labelArchives(output.items)
+        if let modules = TemporaryScanner.clangModules, FileInfo.isDirectory(modules) {
+            output.items += await LocationScanner.measure([LocationScanner.Candidate(
+                paths: [modules], title: String(localized: "Clang module cache", comment: "Row title"),
+                detail: String(localized: "Compiled system headers; made again on the next build", comment: "Row detail")
+            )], category: .xcode, context: context)
+        }
         let selected = await Self.selectedXcode()
         // Compared after resolving links: `Xcode.app` is often a link to `Xcode-16.2.0.app` (xcodes, Xcodes.app).
         let selectedResolved = selected.flatMap(Self.resolved)

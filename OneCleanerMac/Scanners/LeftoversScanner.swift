@@ -48,7 +48,7 @@ struct LeftoversScanner: Scanner {
         var orphans = pathsByID.filter { id, paths in
             if paths.contains(where: { (FileInfo.modificationDate($0) ?? .distantPast) > recent }) { return false }
             let lower = id.lowercased()
-            guard !lower.hasPrefix("com.apple."), !KnownLocations.claimedCacheFolders.contains(id),
+            guard !lower.hasPrefix("com.apple."), !ProtectedData.isSecurityAgent(id), !KnownLocations.claimedCacheFolders.contains(id),
                   !running.contains(lower), !vendors.contains(Self.vendor(lower)) else { return false }
             if installed.contains(where: { lower == $0 || lower.hasPrefix($0 + ".") || $0.hasPrefix(lower + ".") }) {
                 return false
@@ -115,14 +115,26 @@ struct LeftoversScanner: Scanner {
     ]
     static let documentsSign = String(localized: "documents", comment: "Kind of personal data found in a leftover, in a list")
     static let databasesSign = String(localized: "databases", comment: "Kind of personal data found in a leftover, in a list")
+    static let scriptsSign = String(localized: "scripts", comment: "Kind of personal data found in a leftover, in a list")
     static let minimumDatabase = 512 * 1024
-    static let databaseExtensions: Set<String> = ["sqlite", "sqlite3", "db", "realm", "storedata", "kdbx", "wallet"]
+    static let databaseExtensions: Set<String> = ["sqlite", "sqlite3", "db", "realm", "storedata"]
+    /// A password or wallet file: often only a few kilobytes, so any size counts.
+    static func isVault(_ name: String) -> Bool {
+        let name = name.lowercased()
+        return name == "wallet.dat" || ["kdbx", "kdb", "wallet"].contains((name as NSString).pathExtension)
+    }
 
     /// What in Application Support or an app container looks like the person's data rather than settings or
     /// caches. Preferences, saved window state, HTTP and WebKit storage of a removed app are settings and caches.
     static func userDataSigns(in paths: [String]) -> [String] {
         var signs: [String] = []
-        for path in paths where path.contains("/Library/Application Support/") || path.contains("/Library/Containers/") {
+        for path in paths {
+            // Sandboxed apps get an empty folder here; files in it are scripts the person put there.
+            if path.contains("/Library/Application Scripts/") {
+                if !signs.contains(scriptsSign), FileSizer.measure(path).files > 0 { signs.append(scriptsSign) }
+                continue
+            }
+            guard path.contains("/Library/Application Support/") || path.contains("/Library/Containers/") else { continue }
             var visited = 0
             FileSizer.walk(path) { entry in
                 visited += 1
@@ -132,16 +144,18 @@ struct LeftoversScanner: Scanner {
                 if let sign = userDataNames[name], !signs.contains(sign) { signs.append(sign) }
                 // Sandboxed apps all have an (often empty) Documents folder; only files in it count.
                 if name == "Documents", Int32(entry.pointee.fts_info) == FTS_D {
-                    if !signs.contains(documentsSign), FileSizer.measure(entry.path).logicalBytes > 4096 {
-                        signs.append(documentsSign)
+                    if !signs.contains(documentsSign) {
+                        var holdsVault = false
+                        let documents = FileSizer.measure(entry.path) { if isVault($0.name) { holdsVault = true } }
+                        if documents.logicalBytes > 4096 || holdsVault { signs.append(documentsSign) }
                     }
                     return .skip
                 }
-                if Int32(entry.pointee.fts_info) == FTS_F,
-                   databaseExtensions.contains((name as NSString).pathExtension.lowercased()),
-                   let stat = entry.pointee.fts_statp?.pointee, stat.st_size > minimumDatabase,
-                   !signs.contains(databasesSign) {
-                    signs.append(databasesSign)
+                if Int32(entry.pointee.fts_info) == FTS_F, !signs.contains(databasesSign) {
+                    if isVault(name) || databaseExtensions.contains((name as NSString).pathExtension.lowercased())
+                        && (entry.pointee.fts_statp?.pointee.st_size ?? 0) > minimumDatabase {
+                        signs.append(databasesSign)
+                    }
                 }
                 return .continue
             }

@@ -20,6 +20,9 @@ enum ScannerCatalog {
             Location("Library/Logs", naming: .appName, perChild: true),
         ]),
         BrowserCachesScanner(),
+        LocationScanner(category: .mediaCaches, locations: KnownLocations.media),
+        StartupScanner(),
+        SystemDataScanner(),
         InstallersScanner(),
         OldDownloadsScanner(),
         TemporaryScanner(),
@@ -38,13 +41,14 @@ struct AppCachesScanner: Scanner {
         var candidates = FileInfo.children(caches)
             .filter {
                 !$0.hasPrefix(".") && !KnownLocations.claimedCacheFolders.contains($0) && $0 != ownID
-                    && !KnownLocations.isSyncServiceData(caches + "/" + $0)
+                    && !KnownLocations.isSyncServiceData(caches + "/" + $0) && !ProtectedData.isProtectedCache($0)
             }
             .map { name in
                 LocationScanner.Candidate(
                     paths: [caches + "/" + name],
                     title: AppNames.name(forFolder: name),
-                    detail: "~/Library/Caches/" + name
+                    detail: "~/Library/Caches/" + name,
+                    owners: [name]
                 )
             }
         // Copies Mail saves when you open an attachment; the message keeps the original.
@@ -54,7 +58,8 @@ struct AppCachesScanner: Scanner {
                 paths: [mailDownloads],
                 title: String(localized: "Mail attachment copies", comment: "App Caches row title"),
                 detail: String(localized: "Opened attachments; the messages keep the originals",
-                               comment: "Detail of the Mail attachment copies row")
+                               comment: "Detail of the Mail attachment copies row"),
+                owners: ["com.apple.mail"]
             ))
         }
         // Caches of App Store apps live in their containers; macOS lets 1Cleaner read them only with Full Disk Access.
@@ -69,18 +74,20 @@ struct AppCachesScanner: Scanner {
         let ownID = Bundle.main.bundleIdentifier ?? ""
         var result: [LocationScanner.Candidate] = []
         let containers = context.homePath("Library/Containers")
-        for id in FileInfo.children(containers) where !id.hasPrefix(".") && id != ownID {
+        for id in FileInfo.children(containers)
+        where !id.hasPrefix(".") && id != ownID && !ProtectedData.isProtectedCache(id) {
             let path = containers + "/" + id + "/Data/Library/Caches"
             guard FileInfo.isDirectory(path), !KnownLocations.isSyncServiceData(path) else { continue }
             result.append(LocationScanner.Candidate(paths: [path], title: AppNames.name(forFolder: id),
-                                                    detail: PathDisplay.abbreviated(path)))
+                                                    detail: PathDisplay.abbreviated(path), owners: [id]))
         }
         let groups = context.homePath("Library/Group Containers")
-        for group in FileInfo.children(groups) where !group.hasPrefix(".") {
+        for group in FileInfo.children(groups)
+        where !group.hasPrefix(".") && !ProtectedData.isProtectedCache(group) && !ProtectedData.isProtectedCache(appID(ofGroup: group)) {
             let path = groups + "/" + group + "/Library/Caches"
             guard FileInfo.isDirectory(path), !KnownLocations.isSyncServiceData(path) else { continue }
             result.append(LocationScanner.Candidate(paths: [path], title: AppNames.name(forFolder: appID(ofGroup: group)),
-                                                    detail: PathDisplay.abbreviated(path)))
+                                                    detail: PathDisplay.abbreviated(path), owners: [appID(ofGroup: group)].compactMap { $0 }))
         }
         return result
     }
@@ -101,18 +108,28 @@ struct AppCachesScanner: Scanner {
     /// them. Editors have their own category. Locked while the app runs, since it holds these files open.
     static let webCacheFolders = [
         "Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "GraphiteDawnCache",
-        "ShaderCache", "Service Worker/CacheStorage",
+        "ShaderCache", "Service Worker/CacheStorage", "Cache.noindex",
     ]
+
+    /// The web cache folders inside `folder` and inside the separate sessions an Electron app keeps
+    /// (`Partitions/<name>`).
+    static func webCaches(in folder: String) -> [String] {
+        let sessions = [folder] + FileInfo.children(folder + "/Partitions").map { folder + "/Partitions/" + $0 }
+        return sessions.flatMap { session in webCacheFolders.map { session + "/" + $0 } }.filter(FileInfo.isDirectory)
+    }
 
     static func webCachesInsideAppData(_ context: ScanContext) async -> [CleanupItem] {
         let support = context.homePath("Library/Application Support")
         // Editors have their own category; agents that aren't installed are offered whole in AI Agents.
+        // Browsers have theirs in Browser Caches.
         let editors: Set<String> = Set(["Code", "Cursor", "Windsurf"])
+            .union(KnownLocations.browserData.map { String($0.folder.split(separator: "/")[0]) })
             .union(AgentsScanner.uninstalledAppSupportFolders(home: context.home))
         let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.localizedName?.lowercased() })
         let apps: [(name: String, paths: [String])] = FileInfo.children(support).compactMap { name in
-            guard !name.hasPrefix("."), !editors.contains(name), !name.hasPrefix("com.apple.") else { return nil }
-            let paths = webCacheFolders.map { support + "/" + name + "/" + $0 }.filter(FileInfo.isDirectory)
+            guard !name.hasPrefix("."), !editors.contains(name), !name.hasPrefix("com.apple."),
+                  !ProtectedData.isProtectedCache(name) else { return nil }
+            let paths = webCaches(in: support + "/" + name)
             return paths.isEmpty ? nil : (name, paths)
         }
         let items: [CleanupItem?] = await Concurrency.map(apps.map(\.name)) { name -> CleanupItem? in
@@ -264,7 +281,41 @@ struct BrowserCachesScanner: Scanner {
             }
             return item
         }
+        output.items += await LocationScanner.measure(Self.profileCaches(context), category: .browserCaches, context: context)
+        output.items.sort { $0.size > $1.size }
+        if KnownLocations.browserData.contains(where: {
+            !LocationScanner.canList(context.homePath("Library/Application Support/" + $0.folder))
+        }) {
+            output.notes.append(String(localized: "Some folders couldn't be read. Give 1Cleaner Full Disk Access in Settings to include them.",
+                                       comment: "Note above a list when some known folders couldn't be read"))
+        }
         return [.browserCaches: output]
+    }
+
+    /// Chromium keeps compiled scripts, graphics and offline copies of sites in each profile, next to the history and
+    /// passwords: only the folders named here, only in folders that are a profile (they hold `Preferences`). Offline copies
+    /// are a row of their own (Ask AI): a site used without a connection needs them.
+    static let offlineCopies = "/Service Worker/CacheStorage"
+
+    static func profileCaches(_ context: ScanContext) -> [LocationScanner.Candidate] {
+        let inProfile = ["Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache"]
+        let shared = ["ShaderCache", "GrShaderCache", "GraphiteDawnCache", "component_crx_cache", "extensions_crx_cache"]
+        return KnownLocations.browserData.flatMap { browser in
+            let folder = context.homePath("Library/Application Support/" + browser.folder)
+            let profiles = ([folder] + FileInfo.children(folder).map { folder + "/" + $0 })
+                .filter { FileInfo.exists($0 + "/Preferences") }
+            return [
+                (profiles.flatMap { profile in inProfile.map { profile + "/" + $0 } } + shared.map { folder + "/" + $0 },
+                 String(localized: "Compiled scripts and graphics in its profiles", comment: "Detail of a browser's row in Browser Caches")),
+                (profiles.map { $0 + Self.offlineCopies },
+                 String(localized: "Offline copies of sites; open a site while connected to save it again",
+                        comment: "Detail of a browser's row in Browser Caches: what sites stored to work without a connection")),
+            ].compactMap { paths, detail in
+                let paths = paths.filter(FileInfo.isDirectory)
+                return paths.isEmpty ? nil
+                    : LocationScanner.Candidate(paths: paths, title: browser.title, detail: detail, owners: [browser.id])
+            }
+        }
     }
 }
 

@@ -117,6 +117,7 @@ enum WorktreeFinder {
                 Remover.isInAllowedPlace($0, scanFoldersOnOtherDisks: otherDiskFolders)
             } && ![worktree.path, worktree.metadata].contains {
                 KnownLocations.isInSyncedHomeFolder($0, home: context.home) || KnownLocations.isSyncServiceData($0)
+                    || ProtectedData.isInSyncedFolder($0)
             } && !resolvedRepositories.contains { $0 == worktree.path || $0.hasPrefix(worktree.path + "/") }
         }
         guard !worktrees.isEmpty else { return ScanOutput() }

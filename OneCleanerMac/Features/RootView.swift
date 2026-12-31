@@ -54,15 +54,8 @@ struct RootView: View {
                 if model.hasResults { SelectionBar() }
             }
             .toolbar {
-                // Always on screen: support and About.
+                // Always on screen.
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        model.support = .manual
-                    } label: {
-                        Label("Support 1Cleaner", systemImage: "heart.fill")
-                    }
-                    .foregroundStyle(Theme.accent)
-                    .help("Support the developer")
                     Button {
                         model.navigate(to: .about)
                     } label: {
@@ -73,13 +66,7 @@ struct RootView: View {
             }
         }
         .tint(Theme.accent)
-        .sheet(item: $model.support) { prompt in
-            switch prompt {
-            case .manual: SupportView()
-            case .afterCleanup(let freed): SupportView(freed: freed)
-            }
-        }
-        .sheet(item: $model.cleanup, onDismiss: { model.cleanupSheetClosed() }) { session in
+        .sheet(item: $model.cleanup) { session in
             CleanupSheet(session: session)
                 .interactiveDismissDisabled(session.phase == .running)
         }
@@ -120,7 +107,7 @@ struct SelectionBar: View {
         let count = model.selectedItems.count
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.selectedSize.formattedBytes)
+                Text(model.selectedSize == 0 && count > 0 ? "—" : model.selectedSize.formattedBytes)
                     .font(.appNumber(22))
                     .foregroundStyle(Theme.text)
                     .contentTransition(.numericText())

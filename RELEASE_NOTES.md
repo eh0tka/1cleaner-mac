@@ -1,5 +1,44 @@
 # 1Cleaner for Mac — Release Notes
 
+## 1.4.0
+
+New:
+
+- System Data: what macOS counts there, how much each part takes, what you can remove here (Time Machine snapshots on
+  this Mac, wallpaper videos, macOS installers) and what macOS manages itself.
+- Old Tool Versions: Node.js, Python, Ruby, Java, Rust and Flutter versions no project, shell or environment selects.
+- Media & Games: caches of Adobe apps, DaVinci Resolve, Steam, Spotify and Telegram; projects, saves and chats stay.
+- Startup Items: programs that start in the background when you log in, including ones left by removed apps. Removing one
+  also stops it.
+- What grew: Storage shows the folders that got bigger since an earlier day.
+- AI Agents: old versions of Claude Code, Codex and Antigravity, Claude's simulator builds, Codex's tools and the
+  pictures it made.
+- Browser Caches include compiled scripts and graphics inside browser profiles, and offline copies of sites in a row of
+  their own; AI Models include Chrome's built-in model.
+- Package Caches: npx, Expo Go, CocoaPods specs, Cargo sources, conda, Docker Scout, Terraform, Vagrant. Xcode: the Clang
+  module cache.
+- Uninstalling an app stops its background agents, says what stays in /Library, points to the app's own uninstaller and
+  gives the Homebrew command.
+
+Safer:
+
+- Build folders holding a key or state file that may exist nowhere else (a Solana program's key, a signing keystore,
+  a Terraform state) are marked Risky, and the row names the file.
+- Pods, node_modules, target and the other build folders are marked Ask AI when git tracks files in them, as `build`
+  already was.
+- A build folder, DerivedData or a Gradle cache that a running program uses isn't removed; 1Cleaner says which one.
+- An app's cache is locked while the app runs.
+- Never offered as caches: files waiting to be uploaded by rclone, AI agents' browser profiles with their sign-ins,
+  password managers, wallets, Apple ID, Wallet and Family Sharing data, keyboards' learned words, Adobe's recovered
+  documents and company security agents.
+- The app caches of Spotify and Adobe, and Cypress, Coursier, R and Deno caches are Ask AI: they may hold more than a cache.
+- Playwright browsers are listed one by one.
+- Large files and duplicates leave out folders synced by Syncthing, Resilio Sync and Synology Drive.
+- Leftovers of a removed app say when they hold your scripts, and small password and wallet files count too.
+- Uninstalling Steam says that its games and saves go with it.
+- Free space before and after a cleanup is what's really free now; if macOS still holds part of it, 1Cleaner says so.
+- The support window with crypto addresses is gone, with the heart in the toolbar and its menu item.
+
 ## 1.3.3
 
 - Large Folders, in Everyday under Large Files: the folders that are big because of thousands of small files, like

@@ -108,6 +108,9 @@ struct AgentsScanner: Scanner {
         /// The English title the item id was built from before localization, for rows that can hold several
         /// paths, so the id (and the Safe List key) stays the same in every language.
         var idTitle: String?
+        /// Programs: not removed while one of them runs.
+        var checksProcesses = false
+        var isOldVersion = false
     }
 
     func scan(_ context: ScanContext) async -> [CategoryID: ScanOutput] {
@@ -265,20 +268,26 @@ struct AgentsScanner: Scanner {
             }
         }
 
+        rows += await Self.programRows(context, installed: installed)
+
         let recent = context.now.addingTimeInterval(-86_400)
         let items: [CleanupItem?] = await Concurrency.map(rows) { row -> CleanupItem? in
             var bytes: Int64 = 0
             var newest: Date?
             for path in row.paths {
                 bytes += FileSizer.measure(path, progress: context.progress).bytes
-                if let date = TemporaryScanner.newestChange(path) { newest = max(newest ?? date, date) }
+                // What a program consists of doesn't need the walk that looks for a session's last message.
+                if let date = row.checksProcesses ? FileInfo.modificationDate(path) : TemporaryScanner.newestChange(path) { newest = max(newest ?? date, date) }
             }
-            // Removed only as the scan saw it: a session written since, even days ago, keeps the row's files.
+            // Removed only as the scan saw it: a session written since, even days ago, keeps the row's files. Programs are
+            // checked for running and selected ones instead.
             let targets = row.paths.compactMap { path in
-                FileTarget(watching: path).map { target in
+                (row.checksProcesses ? FileTarget(path: path) : FileTarget(watching: path)).map { target in
                     var target = target
                     target.quietForADay = row.lockIfRecent
                     target.usedWhileRunning = row.lockIfRunning.map { [$0] } ?? []
+                    target.checksProcesses = row.checksProcesses
+                    target.oldVersion = row.isOldVersion ? .agent : nil
                     return target
                 }
             }
@@ -308,6 +317,128 @@ struct AgentsScanner: Scanner {
             )
         }
         return [.aiAgents: ScanOutput(items: items.compactMap { $0 }.sorted { $0.size > $1.size })]
+    }
+
+    /// What agents download and make besides sessions: old versions of themselves, tools for their
+    /// tasks, builds and pictures.
+    private static func programRows(_ context: ScanContext, installed: Set<String>) async -> [Row] {
+        let old = await oldVersions(home: context.home)
+        func versionsRow(_ agent: String, _ program: Program, _ title: (Int) -> String) -> Row? {
+            guard let paths = old[program], !paths.isEmpty else { return nil }
+            return Row(
+                agent: agent, title: title(paths.count), paths: paths, safety: .safe,
+                note: String(localized: "Kept after updates; the version you use stays", comment: "AI Agents row note for old versions"),
+                idTitle: program.rawValue, checksProcesses: true, isOldVersion: true
+            )
+        }
+        var rows: [Row] = []
+        if installed.contains("Claude") {
+            rows += [versionsRow("Claude", .claude) { count in
+                String(localized: "Old Claude Code versions (\(count))", comment: "AI Agents row title; %lld is the number of versions")
+            }].compactMap { $0 }
+            for program in [Program.claudeApp, .claudeVM] {
+                if var row = versionsRow("Claude", program, { count in
+                    String(localized: "Old Claude Code versions in the Claude app (\(count))",
+                           comment: "AI Agents row title; %lld is the number of versions")
+                }) {
+                    row.lockIfRunning = "com.anthropic.claudefordesktop"
+                    rows.append(row)
+                }
+            }
+            let builds = context.homePath("Library/Application Support/Claude/simulator-builds")
+            if FileInfo.exists(builds) {
+                rows.append(Row(agent: "Claude", title: String(localized: "Claude's simulator builds", comment: "AI Agents row title"),
+                                paths: [builds], safety: .safe,
+                                note: String(localized: "Apps Claude built to show you in the iOS Simulator; built again when needed",
+                                             comment: "AI Agents row note"), checksProcesses: true))
+            }
+        }
+        if installed.contains("ChatGPT & Codex") {
+            rows += [versionsRow("Codex", .codex) { count in
+                String(localized: "Old Codex versions (\(count))", comment: "AI Agents row title; %lld is the number of versions")
+            }].compactMap { $0 }
+            let tools = context.homePath(".cache/codex-runtimes")
+            if FileInfo.exists(tools) {
+                rows.append(Row(agent: "Codex", title: String(localized: "Codex's own Python, Node and tools", comment: "AI Agents row title"),
+                                paths: [tools], safety: .askAI,
+                                note: String(localized: "Codex uses them for documents and other tasks and may download them again",
+                                             comment: "AI Agents row note"),
+                                lockIfRunning: "com.openai.codex", checksProcesses: true))
+            }
+            for (folder, title) in [
+                (".codex/generated_images", String(localized: "Pictures made by Codex", comment: "AI Agents row title")),
+                (".codex/visualizations", String(localized: "Charts and pages made by Codex", comment: "AI Agents row title")),
+            ] where FileInfo.exists(context.homePath(folder)) {
+                rows.append(Row(agent: "Codex", title: title, paths: [context.homePath(folder)], safety: .askAI,
+                                note: String(localized: "Results of your chats; keep the ones you didn't save elsewhere",
+                                             comment: "AI Agents row note for pictures and pages Codex made"),
+                                lockIfRecent: true))
+            }
+        }
+        rows += [versionsRow("Antigravity", .antigravity) { count in
+            String(localized: "Old Antigravity versions (\(count))", comment: "AI Agents row title; %lld is the number of versions")
+        }].compactMap { $0 }
+        return rows
+    }
+
+    /// Programs that keep their old versions; the raw value is part of the row's id.
+    private enum Program: String {
+        case claude = "Old Claude Code versions", claudeApp = "Old versions in claude-code", claudeVM = "Old versions in claude-code-vm"
+        case codex = "Old Codex versions", antigravity = "Old Antigravity versions"
+    }
+
+    /// Nothing selected this version since the scan, and a newer one is still there.
+    static func isStillOld(_ path: String) async -> Bool {
+        await oldVersions(home: NSHomeDirectory()).values.contains { $0.contains(path) }
+    }
+
+    /// Versions that aren't the newest, selected or running; none when that can't be told.
+    private static func oldVersions(home: String) async -> [Program: [String]] {
+        guard let running = await BuildActivity.processes() else { return [:] }
+        func isRunning(_ path: String) -> Bool {
+            running.contains { BuildActivity.names(path, in: $0.program) || BuildActivity.names(path, in: $0.command) }
+        }
+        func children(_ folder: String) -> [String] {
+            FileInfo.children(folder).filter { !$0.hasPrefix(".") }.map { folder + "/" + $0 }
+        }
+        func old(_ paths: [String], selected: [String]) -> [String] {
+            let newest = paths.max { ToolchainScanner.isOlder($0, $1) }
+            return paths.filter { path in
+                let places = [path, TemporaryScanner.canonical(path) ?? path]
+                return path != newest && !isRunning(path)
+                    && !places.contains { place in selected.contains { $0 == place || $0.hasPrefix(place + "/") } }
+            }
+        }
+        /// A program started through a link: without it, which version is in use can't be told.
+        func old(_ paths: [String], selectedBy link: String) -> [String] {
+            TemporaryScanner.canonical(link).map { old(paths, selected: [$0]) } ?? []
+        }
+        var result: [Program: [String]] = [:]
+        // Newer releases keep each version in `bundles` with a link next to it, older ones as a single file.
+        let claude = home + "/.local/share/claude/versions"
+        result[.claude] = old(
+            children(claude + "/bundles") + children(claude).filter { !FileInfo.isSymbolicLink($0) && !FileInfo.isDirectory($0) },
+            selectedBy: home + "/.local/bin/claude"
+        )
+        for (program, name) in [(Program.claudeApp, "claude-code"), (.claudeVM, "claude-code-vm")] {
+            // The app writes the version it uses or prepares in a small file next to them (`.sdk-version`).
+            let folder = home + "/Library/Application Support/Claude/" + name
+            let named = FileInfo.children(folder).compactMap { ToolchainScanner.text(folder + "/" + $0) }
+                .map { folder + "/" + $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            result[program] = old(children(folder).filter(FileInfo.isDirectory), selected: named)
+        }
+        result[.codex] = children(home + "/.codex/packages").flatMap { package in
+            old(children(package + "/releases"), selectedBy: package + "/current")
+        }
+        // Antigravity's command-line tool renames itself on every update: `agy.1798701561950079000.old`. One put back
+        // through a link stays.
+        let tools = home + "/.local/bin"
+        let links = children(tools).filter(FileInfo.isSymbolicLink).compactMap(TemporaryScanner.canonical)
+        result[.antigravity] = FileInfo.exists(tools + "/agy") ? children(tools).filter { path in
+            (path as NSString).lastPathComponent.wholeMatch(of: /agy\.\d+\.old/) != nil && !isRunning(path)
+                && !links.contains(TemporaryScanner.canonical(path) ?? path)
+        } : []
+        return result
     }
 
     /// Claude Code names a project's folder after its path with "/" as "-": "-Users-name-www-app" → "~/www/app".

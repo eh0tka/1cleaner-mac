@@ -10,20 +10,6 @@ enum SidebarDestination: Hashable {
     case about
 }
 
-/// Why the Support sheet is open: the toolbar heart, or a cleanup that just finished (after
-/// every successful cleanup).
-enum SupportPrompt: Identifiable, Equatable {
-    case manual
-    case afterCleanup(freed: Int64)
-
-    var id: String {
-        switch self {
-        case .manual: "manual"
-        case .afterCleanup(let freed): "cleanup-\(freed)"
-        }
-    }
-}
-
 @MainActor
 @Observable
 final class AppModel {
@@ -61,14 +47,11 @@ final class AppModel {
     /// A short confirmation at the bottom of the window, e.g. after Copy for AI.
     var toast: String?
     var trashMessage: String?
-    var support: SupportPrompt?
     private(set) var isCheckingForUpdates = false
     private(set) var updateResult: UpdateChecker.Result?
     /// Install and Relaunch is downloading, checking or swapping the app; quitting waits for it.
     private(set) var isInstallingUpdate = false
     private(set) var updateInstallError: String?
-    /// The cleanup that ran last, so closing its sheet can offer support once it succeeded.
-    private var lastRunCleanup: CleanupSession?
 
     private var scanTask: Task<Void, Never>?
     /// Category rescans running now; Stop Scan stops them too.
@@ -213,7 +196,7 @@ final class AppModel {
             var notes = output.notes
             if stopped { notes.append(String(localized: "The scan was stopped; this list may be incomplete.")) }
             // Nothing is selected for the person: every item is chosen by hand.
-            results[id] = CategoryResult(state: .done, items: items, notes: notes, summary: output.summary)
+            results[id] = CategoryResult(state: .done, items: items, notes: notes, summary: output.summary, facts: output.facts)
         }
         removeLoneCopies()
     }
@@ -424,9 +407,8 @@ final class AppModel {
         #endif
         guard !isDemo else { return }
         session.phase = .running
-        lastRunCleanup = session
         session.task = Task {
-            session.freeBefore = disk?.available
+            session.freeBefore = await DiskSpace.freeNow()
             var removedPaths: [String] = []
             for (index, item) in session.items.enumerated() {
                 // Stop finishes the current item: a tool interrupted mid-way could leave a half-removed image.
@@ -463,7 +445,7 @@ final class AppModel {
                 items: session.processed - session.failures.count
             )
             await refreshSystemState()
-            session.freeAfter = disk?.available
+            session.freeAfter = await DiskSpace.freeNow()
             session.phase = .finished
             refreshTrash()
             // Images become unused only once their stopped containers are gone; list them right away.
@@ -551,16 +533,6 @@ final class AppModel {
         cleanup = nil
     }
 
-    /// Called when the cleanup sheet has closed: the very first cleanup that removed something offers support once;
-    /// after that only the toolbar heart does.
-    func cleanupSheetClosed() {
-        guard let session = lastRunCleanup, session.phase == .finished else { return }
-        lastRunCleanup = nil
-        let freed = session.movedToTrash + session.removedByTools
-        guard freed > 0, stats.stats.cleanups == 1 else { return }
-        support = .afterCleanup(freed: freed)
-    }
-
     // MARK: Updates
 
     func checkForUpdates() {
@@ -605,7 +577,8 @@ final class AppModel {
         let access = SystemAccess.hasFullDiskAccess()
         let progress = storageProgress
         storageTask = Task {
-            let report = await StorageAnalyzer.analyze(home: NSHomeDirectory(), fullDiskAccess: access, progress: progress)
+            var report = await StorageAnalyzer.analyze(home: NSHomeDirectory(), fullDiskAccess: access, progress: progress)
+            if !Task.isCancelled { report.growth = await stats.compareFolders(report) }
             isAnalyzingStorage = false
             guard !Task.isCancelled else { return }
             storage = report
@@ -683,10 +656,28 @@ final class AppModel {
             await refreshSystemState()
             if let session = cleanup, session.phase == .finished, failure == nil {
                 session.trashEmptied = true
-                session.freeAfter = disk?.available
+                refreshTrash()
+                await measureFreed(session)
+                await refreshSystemState()
+            } else {
+                refreshTrash()
             }
-            refreshTrash()
         }
+    }
+
+    /// The disk frees emptied files over a few seconds: waits for at least half of what the cleanup removed, five
+    /// seconds at most, and otherwise says that macOS still holds the rest.
+    private func measureFreed(_ session: CleanupSession) async {
+        // Another disk's free space isn't measured here, so with items from one there is nothing to compare.
+        let otherDisk = session.items.contains { $0.removal.paths.contains { $0.hasPrefix("/Volumes/") } }
+        let expected = otherDisk ? 0 : (session.movedToTrash + session.removedByTools) / 2
+        for attempt in 0...10 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(500)) }
+            session.freeAfter = await DiskSpace.freeNow()
+            guard let before = session.freeBefore, let after = session.freeAfter else { return }
+            if expected == 0 || after - before >= expected { return }
+        }
+        session.freedLess = true
     }
 
     private func refreshTrash() {
@@ -732,12 +723,16 @@ final class CleanupSession {
     var processed = 0
     var movedToTrash: Int64 = 0
     var removedByTools: Int64 = 0
+    /// Removed ones whose size nobody knows (Time Machine's snapshots).
+    var removedUnmeasured: [CleanupItem] = []
     var failures: [Failure] = []
     var stopRequested = false
     var stopped = false
     var trashEmptied = false
     var freeBefore: Int64?
     var freeAfter: Int64?
+    /// After Empty Trash the disk has much less new free space than the cleanup removed.
+    var freedLess = false
     @ObservationIgnored var task: Task<Void, Never>?
 
     init(items: [CleanupItem]) {
@@ -768,6 +763,7 @@ final class CleanupSession {
         case .movedToTrash: movedToTrash += item.size
         case .removed:
             removedByTools += item.size
+            if item.isUnmeasured { removedUnmeasured.append(item) }
             switch item.removal {
             case .docker(.container): removedContainers = true
             case .docker(.image(_, let containers, _)) where !containers.isEmpty: removedContainers = true

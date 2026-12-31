@@ -42,6 +42,8 @@ struct AppsScanner: Scanner {
         let copies = Dictionary(apps.map { ($0.bundleID, 1) }, uniquingKeysWith: +)
         // Every app on the Mac, Apple's included, for "a folder named like this app may be another app's".
         let everyApp = Self.installedApps(home: context.home, everything: true)
+        let shared = Self.sharedLibraryFiles()
+        let casks = Self.homebrewCasks()
         let items: [CleanupItem?] = await Concurrency.map(apps, limit: 3) { app -> CleanupItem? in
             let appSize = FileSizer.measure(app.path, progress: context.progress)
             guard appSize.rootReadable, let appTarget = FileTarget(path: app.path) else { return nil }
@@ -70,12 +72,31 @@ struct AppsScanner: Scanner {
                 String(localized: "opened \($0.relativeDescription)",
                        comment: "Fact in a row's detail line; %@ is a relative date like '3 months ago'")
             } ?? String(localized: "never opened", comment: "Fact in a row's detail line: the app or file was never opened"))
+            // Steam keeps the games in its own data folder.
+            if leftovers.contains(where: { FileInfo.isDirectory($0 + "/steamapps/common") }) {
+                detail += " · " + String(localized: "installed games and saves go with it",
+                                         comment: "Fact in an uninstaller row's detail line: removing Steam removes its games too")
+            }
+            let otherIDs = everyApp.map(\.bundleID).filter { $0 != app.bundleID }
+            let systemFiles = !onlyCopy ? [] : Self.systemFiles(of: app, among: shared, otherIDs: otherIDs)
+            if !systemFiles.isEmpty {
+                detail += " · " + String(localized: "\(systemFiles.count) files stay in /Library",
+                                         comment: "Fact in an uninstaller row's detail line: helpers for all users 1Cleaner can't remove")
+            }
+            let uninstaller = Self.vendorUninstaller(of: app)
+            if uninstaller != nil {
+                detail += " · " + String(localized: "has its own uninstaller", comment: "Fact in an uninstaller row's detail line")
+            }
+            if let cask = casks[app.path] {
+                detail += " · " + String(localized: "Homebrew forgets it with `brew uninstall --cask \(cask)`",
+                                         comment: "Fact in an uninstaller row's detail line; keep the command as is")
+            }
             if let nameOwner, let kept = keptFolders.first {
                 let folder = (kept as NSString).lastPathComponent
                 detail += " · " + String(localized: "“\(folder)” folder stays: it may belong to \(nameOwner.name)",
                                          comment: "Fact in an uninstaller row's detail line; first %@ is a folder name, second %@ another app's name")
             }
-            return CleanupItem(
+            var item = CleanupItem(
                 id: app.path,
                 category: .apps,
                 title: app.name + (app.version.map { " \($0)" } ?? ""),
@@ -93,6 +114,9 @@ struct AppsScanner: Scanner {
                     ? String(localized: "Running. Quit it to remove it.", comment: "Why a running app can't be selected") : nil,
                 date: lastOpened
             )
+            item.systemFiles = systemFiles
+            item.uninstaller = uninstaller
+            return item
         }
         var output = ScanOutput(items: items.compactMap { $0 }.sorted { $0.size > $1.size })
         if !context.fullDiskAccess {
@@ -101,6 +125,60 @@ struct AppsScanner: Scanner {
                 """, comment: "Note above the Apps list"))
         }
         return [.apps: output]
+    }
+
+    /// Everything in the folders of /Library where apps put helpers and data for all users.
+    static func sharedLibraryFiles() -> [String] {
+        ["LaunchAgents", "LaunchDaemons", "PrivilegedHelperTools", "Application Support", "Caches", "Preferences", "Logs"]
+            .flatMap { folder in FileInfo.children("/Library/" + folder).map { "/Library/" + folder + "/" + $0 } }
+    }
+
+    /// The app's files among them, by its identifier only; one of another installed app `com.vendor.App.Helper` isn't.
+    static func systemFiles(of app: App, among files: [String], otherIDs: [String]) -> [String] {
+        guard isReverseDNS(app.bundleID) else { return [] }
+        func belongs(_ name: String, to id: String) -> Bool { name == id || name.hasPrefix(id + ".") }
+        return files.filter { path in
+            let name = (path as NSString).lastPathComponent
+            return belongs(name, to: app.bundleID)
+                && !otherIDs.contains { $0.count > app.bundleID.count && belongs(name, to: $0) }
+        }
+    }
+
+    /// The vendor's own uninstaller: inside the app, or next to it in the app's own folder in /Applications. VPNs,
+    /// antiviruses and drivers need it, since they install more than an app.
+    static func vendorUninstaller(of app: App) -> String? {
+        let parent = (app.path as NSString).deletingLastPathComponent
+        var folders = [app.path + "/Contents/Resources", app.path + "/Contents/MacOS", app.path + "/Contents/Helpers"]
+        // A folder shared by several apps (Utilities, Setapp) may hold the uninstaller of another one.
+        let neighbours = FileInfo.children(parent).filter { $0.hasSuffix(".app") && !$0.lowercased().contains("uninstall") }
+        if parent != "/Applications", !parent.hasSuffix("/Applications"), neighbours.count == 1 { folders.append(parent) }
+        for folder in folders {
+            for name in FileInfo.children(folder).sorted() where name.lowercased().contains("uninstall") {
+                let path = folder + "/" + name
+                if path != app.path, ["app", "pkg", "command", "tool"].contains((name as NSString).pathExtension.lowercased()) {
+                    return path
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Apps installed by Homebrew: their path → the cask's name (`Caskroom/<cask>/<version>/X.app` links to the app).
+    static func homebrewCasks() -> [String: String] {
+        var casks: [String: String] = [:]
+        for room in ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"] {
+            for cask in FileInfo.children(room) where !cask.hasPrefix(".") {
+                for version in FileInfo.children(room + "/" + cask) where !version.hasPrefix(".") {
+                    let folder = room + "/" + cask + "/" + version
+                    for name in FileInfo.children(folder) where name.hasSuffix(".app") {
+                        if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: folder + "/" + name) {
+                            casks[target] = cask
+                        }
+                    }
+                }
+            }
+        }
+        return casks
     }
 
     /// Apps in /Applications and ~/Applications, top level and one folder deep (e.g. /Applications/Setapp).

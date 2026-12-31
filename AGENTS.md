@@ -5,17 +5,15 @@ behavior stable: don't change them without the maintainer's explicit approval.
 
 ## Product rules
 
-- Developer ID direct download, **no App Sandbox**. The site version is free with optional crypto
-  support: the toolbar heart, and the Support sheet once, after the first cleanup that freed space (never
-  again after that). Addresses live only in `Core/Donations.swift` and onebuckapps.com/donate/; only the maintainer changes
-  them. Updates are checked only when the person asks (About, app menu), never in the background. *Install and
+- Developer ID direct download, **no App Sandbox**. The site version is free, without donations or
+  payments. Updates are checked only when the person asks (About, app menu), never in the background. *Install and
   Relaunch* (`Services/Updater.swift`), only on a click: downloads the DMG `version.json` names
   (`dmg`, `sha256`), checks the hash, the bundle id, a higher build and a Developer ID signature of the same team as
   the running copy, puts the new app in its place (the old one goes to the Trash) and restarts. Whatever it can't do
   safely leaves the copy as it is and offers the website's Download.
 - Every file-based removal goes to the **Trash** (`FileManager.trashItem`) after the confirmation sheet. Never
   `removeItem` on scanned files.
-- Docker (`docker rm`, `docker rmi`, `docker volume rm`, `docker builder prune --all --force`) and simulators (`xcrun simctl delete`,
+- Time Machine's local snapshots (`tmutil deletelocalsnapshots <date>`), Docker (`docker rm`, `docker rmi`, `docker volume rm`, `docker builder prune --all --force`) and simulators (`xcrun simctl delete`,
   `xcrun simctl runtime delete`) are removed by their tools after a separate red "can't be undone" confirmation.
   Only volumes no container uses are listed, with a red warning; images of running
   containers and attached volumes never. An image used by stopped containers removes them with it. The app
@@ -33,6 +31,13 @@ behavior stable: don't change them without the maintainer's explicit approval.
   other Xcode copies) and items in /private/tmp and this user's macOS temp folder (`TemporaryScanner.systemRoots`). The uninstaller matches leftovers by bundle id only (no partial names).
 - Move to Another Disk (`Mover`): copy with ditto → verify files and length → only then the original to the Trash;
   on failure remove only the mover's own partial copy.
+- Versions of tools and agents (`ToolchainScanner`, `AgentsScanner`): never the newest, the selected or a running one. A
+  new way to select a version is added there before anything else; a doubt keeps the version. `isStillOld` asks the same
+  question again right before removal.
+- Data that only looks like a cache or build output is listed in `Core/ProtectedData.swift`: protected caches are never
+  offered, key files make a build folder Risky, files git tracks make it Ask AI. An app's cache is locked while the app
+  runs; `Services/BuildActivity.swift` refuses a build folder or Gradle cache that a running process uses, right before
+  removal.
 - A build folder is offered only next to the file that proves its tool (`node_modules` + `package.json`, ...).
   Never offer source, lockfiles, `.git`, credentials, signing keys or tool settings.
 - Safe List (items + folders, `SettingsStore`) is applied to every scan result; Select All touches only the
@@ -69,8 +74,8 @@ behavior stable: don't change them without the maintainer's explicit approval.
   `CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=` without the maintainer's signing team).
 - Headless QA (DEBUG, read-only): launch with `-autoScan YES -snapshotDir <dir>`; the app scans, writes a PNG
   per screen plus `summary.txt`, then quits (without `-autoScan`, it captures the screens as they open).
-  `-openCategory <id>` opens a category, `-rescanCategory <id>` rescans one, `-openSupport YES` opens the Support
-  sheet, `-expandDuplicates YES` opens every duplicate set, `-hideSidebar YES` hides the sidebar (snapshots of a
+  `-openCategory <id>` opens a category, `-rescanCategory <id>` rescans one,
+  `-expandDuplicates YES` opens every duplicate set, `-hideSidebar YES` hides the sidebar (snapshots of a
   locked screen can't draw it), `-debugMoveSource <path> -debugMoveTo <folder> -snapshotDir <dir>` runs one Move
   (test data only). Never press Clean on a real Mac in an automated run.
 - Screenshots for publishing: `-demoData YES -snapshotDir <dir>` fills every screen with made-up data

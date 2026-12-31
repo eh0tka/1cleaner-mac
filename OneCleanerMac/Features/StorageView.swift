@@ -32,6 +32,7 @@ struct StorageView: View {
                     } else if let bucket {
                         foldersList(report, bucket: bucket)
                     } else {
+                        if let growth = report.growth { GrowthPanel(growth: growth) }
                         bucketsList(report)
                     }
                 } else if !model.isAnalyzingStorage {
@@ -142,12 +143,17 @@ struct StorageView: View {
                 .buttonStyle(.plain)
             }
             if report.notMeasured > 0 {
-                UsageRow(
-                    icon: "gearshape", color: Theme.secondaryText.opacity(0.35),
-                    title: String(localized: "macOS and System Data"),
-                    detail: String(localized: "System files, other users, snapshots and data 1Cleaner can't read"),
-                    bytes: report.notMeasured, total: report.diskUsed, chevron: false
-                )
+                Button {
+                    model.navigate(to: .category(.systemData))
+                } label: {
+                    UsageRow(
+                        icon: "gearshape", color: Theme.secondaryText.opacity(0.35),
+                        title: String(localized: "macOS and System Data"),
+                        detail: String(localized: "System files, other users, snapshots and data 1Cleaner can't read"),
+                        bytes: report.notMeasured, total: report.diskUsed, chevron: true
+                    )
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -263,6 +269,46 @@ struct StorageView: View {
         VStack(spacing: 0) { content() }
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
+    }
+}
+
+/// "What grew": the folders that explain why the disk is fuller than on an earlier day.
+private struct GrowthPanel: View {
+    let growth: StorageReport.Growth
+
+    var body: some View {
+        Panel(padding: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Grew since \(growth.since.formatted(date: .abbreviated, time: .omitted))")
+                    .font(.app(15, weight: .bold))
+                if growth.folders.isEmpty {
+                    Text("No folder grew by \(StorageAnalyzer.notableGrowth.formattedBytes) or more.")
+                        .font(.app(12.5))
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                ForEach(growth.folders.prefix(8)) { folder in
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.up.right").foregroundStyle(Theme.accent).frame(width: 20)
+                        Text(verbatim: PathDisplay.abbreviated(folder.path))
+                            .font(.app(13))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Text(verbatim: "+" + folder.bytes.formattedBytes)
+                            .font(.appNumber(13, weight: .semibold))
+                            .monospacedDigit()
+                        Button {
+                            SystemAccess.reveal(folder.path)
+                        } label: {
+                            Image(systemName: "magnifyingglass.circle").font(.system(size: 15))
+                                .foregroundStyle(Theme.secondaryText)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Show in Finder")
+                    }
+                }
+            }
+        }
     }
 }
 

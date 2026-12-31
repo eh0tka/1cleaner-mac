@@ -163,6 +163,8 @@ enum AIPrompt {
             runs("xcrun simctl delete \(udid)")
         case .simulatorRuntime(let id):
             runs("xcrun simctl runtime delete \(id)")
+        case .localSnapshots(let dates):
+            runs("tmutil deletelocalsnapshots \(dates.first ?? "")" + (dates.count > 1 ? " …" : ""))
         case .emptyTrash:
             String(localized: "empties the Trash (permanent)",
                    comment: "AI prompt: how an item is removed, after \"How 1Cleaner would remove it:\"")

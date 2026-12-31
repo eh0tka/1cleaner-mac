@@ -82,6 +82,8 @@ extension CleanupItem {
         case .editors, .logs, .browserCaches:
             // JetBrains IDEs keep Local History (earlier versions of files) in this cache folder.
             if path.contains("/Library/Caches/JetBrains/") { return .askAI }
+            // What sites saved to work without a connection.
+            if path.hasSuffix(BrowserCachesScanner.offlineCopies) { return .askAI }
             return .safe
         case .xcode:
             // Archives: newest per app Risky, older ones Ask AI (XcodeScanner.labelArchives).
@@ -104,7 +106,9 @@ extension CleanupItem {
         case .packageCaches:
             if path.hasSuffix("/.m2/repository") { return .risky }
             if path.hasSuffix("/pnpm/store") || path.contains("ms-playwright") || path.contains("/.cache/puppeteer")
-                || path.hasSuffix("/pypoetry") {
+                || path.hasSuffix("/.npm/_npx") || path.contains("/.vagrant.d/")
+                || path.hasSuffix("/pypoetry") || path.hasSuffix("/Library/Caches/deno") || path.hasSuffix("/.cache/deno") {
+                // Deno keeps its programs' saved data (localStorage, KV) in its cache.
                 return .askAI
             }
             return .safe
@@ -124,7 +128,13 @@ extension CleanupItem {
         case .worktrees:
             // WorktreeFinder: everything committed is Ask AI, anything that would be lost (or unknown) Risky.
             return safetyLevel ?? .risky
-        case .aiModels, .installers, .oldDownloads:
+        case .mediaCaches:
+            // Render files cost hours, songs and chat media a download; the rest comes back unnoticed.
+            return path.contains("/Movies/CacheClip") || path.contains("/Spotify/") || path.contains("elegram") ? .askAI : .safe
+        case .startup, .systemData:
+            // An agent whose program is gone is Safe (StartupScanner).
+            return safetyLevel ?? .askAI
+        case .aiModels, .toolchains, .installers, .oldDownloads:
             return .askAI
         case .temporary:
             // Simulator devices and Claude Code session files carry their own level (TemporaryScanner).
@@ -141,9 +151,14 @@ extension CleanupItem {
             // `Group Containers/group.com.apple.notes/...`), are worth a question first.
             if path.contains("/Library/Containers/") || path.contains("/Library/Group Containers/"),
                !path.hasSuffix("/Mail Downloads") {
-                return path.contains("com.apple.") ? .askAI : .safe
+                // `…/Containers/<id>/Data/Library/Caches`, `…/Group Containers/<group>/Library/Caches`.
+                let parts = path.components(separatedBy: "/")
+                let id = parts.firstIndex { $0 == "Containers" || $0 == "Group Containers" }
+                    .flatMap { $0 + 1 < parts.count ? AppCachesScanner.appID(ofGroup: parts[$0 + 1]) : nil } ?? ""
+                return path.contains("com.apple.") || ProtectedData.isMoreThanCache(id) ? .askAI : .safe
             }
-            return (path as NSString).lastPathComponent.hasPrefix("com.apple.") ? .askAI : .safe
+            let name = (path as NSString).lastPathComponent
+            return name.hasPrefix("com.apple.") || ProtectedData.isMoreThanCache(name) ? .askAI : .safe
         case .devices:
             return path.contains("/MobileSync/Backup/") ? .risky : .safe
         case .trash:

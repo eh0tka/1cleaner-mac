@@ -116,6 +116,18 @@ enum Remover {
         case .simulatorRuntime(let id):
             if await SimulatorScanner.isRunning(runtime: id) { return .failed(SimulatorScanner.runtimeRunningReason) }
             return await runTool(SimulatorScanner.xcrun, ["simctl", "runtime", "delete", id], timeout: .seconds(600))
+        case .localSnapshots(let dates):
+            var answer: String?
+            for date in dates where !Task.isCancelled {
+                if case .failed(let reason) = await runTool(SystemDataScanner.tmutil, ["deletelocalsnapshots", date], timeout: .seconds(120)) {
+                    answer = reason
+                }
+            }
+            // tmutil's own answer isn't proof: they are gone when it no longer lists them.
+            let left = await SystemDataScanner.snapshots()
+            return left.map { Set($0).isDisjoint(with: dates) } == true ? .removed
+                : .failed([String(localized: "macOS kept some of the snapshots.", comment: "Cleanup failure reason"), answer]
+                    .compactMap { $0 }.joined(separator: " "))
         case .emptyTrash:
             return .failed(String(localized: "The Trash is emptied with Empty Trash.",
                                   comment: "Cleanup failure reason. Empty Trash is the button's title."))
@@ -144,6 +156,7 @@ enum Remover {
         for target in present {
             if let problem = problem(with: target) { return .failed(problem) }
             if let problem = await runningProblem(target.path) ?? usedByRunningApp(target) { return .failed(problem) }
+            if let problem = await versionProblem(target) { return .failed(problem) }
         }
         let apps = present.map(\.path).filter { $0.hasSuffix(".app") }
         for target in present {
@@ -154,12 +167,14 @@ enum Remover {
                 if let problem = await runningProblem(path) { return .failed(problem) }
             }
             if let problem = usedByRunningApp(target) { return .failed(problem) }
+            if let problem = await versionProblem(target) { return .failed(problem) }
             // Go's module cache is read-only; without write access Finder couldn't empty the Trash afterwards.
             if target.path == NSHomeDirectory() + "/go/pkg/mod" {
                 makeWritable(target.path)
                 // The walk took a while: the same check once more, right before the move.
                 if let problem = problem(with: target) { return .failed(problem) }
             }
+            let agent = StartupScanner.label(ofAgent: target.path)
             do {
                 try FileManager.default.trashItem(at: URL(fileURLWithPath: target.path), resultingItemURL: nil)
             } catch let error as CocoaError where error.code == .fileWriteNoPermission && isApplicationsApp(target.path) {
@@ -170,6 +185,8 @@ enum Remover {
                 return .failed(error.localizedDescription)
             }
             movedTargets.withLock { _ = $0.insert(target) }
+            // Out of its folder it can't start again, but the running copy would go on until the next login.
+            if let agent { await StartupScanner.stop(label: agent, startedFrom: target.path) }
         }
         return .movedToTrash
     }
@@ -197,14 +214,29 @@ enum Remover {
             return String(localized: "Running. Quit \(appName) to clean its cache.",
                           comment: "Why a browser's cache row can't be selected; %@ is a browser name")
         } else {
-            return nil
+            return await BuildActivity.problem(path)
         }
         return running ? String(localized: "Running. Quit it to remove it.", comment: "Why a running app can't be selected") : nil
+    }
+
+    /// A program or its version that runs now, or one that something selected since the scan.
+    private static func versionProblem(_ target: FileTarget) async -> String? {
+        if target.checksProcesses, let problem = await BuildActivity.programProblem(target.path) { return problem }
+        let isStillOld = switch target.oldVersion {
+        case .toolchain: await ToolchainScanner.isStillOld(target.path)
+        case .agent: await AgentsScanner.isStillOld(target.path)
+        case nil: true
+        }
+        return isStillOld ? nil : String(localized: "It changed since the scan. Scan again.",
+                                         comment: "Why an item can't be moved to the Trash")
     }
 
     /// An app that uses this part (Claude with its virtual machine, an app with web caches in its data) started
     /// after the scan.
     static func usedByRunningApp(_ target: FileTarget) -> String? {
+        if !target.cacheOwners.isEmpty, RunningApps.now().title(ofOwners: target.cacheOwners) != nil {
+            return String(localized: "Running. Quit it to remove it.", comment: "Why a running app can't be selected")
+        }
         guard !target.usedWhileRunning.isEmpty else { return nil }
         let running = NSWorkspace.shared.runningApplications.contains { app in
             app.bundleIdentifier.map(target.usedWhileRunning.contains) == true
@@ -264,7 +296,7 @@ enum Remover {
         }
     }
 
-    /// Gives the owner write access to every folder and file inside, walking like the scans do: never through a
+    /// Adds user write permission (u+w) to every folder and file inside, walking like the scans do: never through a
     /// symbolic link, never onto another disk.
     private static func makeWritable(_ path: String) {
         FileSizer.walk(path) { entry in
@@ -284,7 +316,8 @@ enum Remover {
         let parts = path.split(separator: "/")
         let otherDisk = path.hasPrefix("/Volumes/") && parts.count >= 3 && folders.contains { path.hasPrefix($0 + "/") }
         return (path.hasPrefix(NSHomeDirectory() + "/") || isApplicationsApp(path)
-                || TemporaryScanner.systemRoots.contains { path.hasPrefix($0 + "/") } || otherDisk)
+                || TemporaryScanner.systemRoots.contains { path.hasPrefix($0 + "/") } || otherDisk
+                || path == TemporaryScanner.clangModules)
             && !path.contains("/../") && !path.hasSuffix("/..")
     }
 
@@ -308,6 +341,10 @@ enum Remover {
                   let now = Mover.fingerprint(path)
                   return now.unreadable == 0 && now == tree
               }) == true else {
+            return String(localized: "It changed since the scan. Scan again.",
+                          comment: "Why an item can't be moved to the Trash")
+        }
+        if target.holdsNoKeys, ProtectedData.holdsKeyFile(path) {
             return String(localized: "It changed since the scan. Scan again.",
                           comment: "Why an item can't be moved to the Trash")
         }

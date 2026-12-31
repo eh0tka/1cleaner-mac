@@ -32,7 +32,7 @@ struct CategoryView: View {
     var body: some View {
         let result = model.result(category)
         let items = filtered(result.items)
-        let hiddenBySize = category == .trash ? 0
+        let hiddenBySize = category.ignoresSizeFilter ? 0
             : result.items.filter { $0.size < sizeFilter.minimumBytes && matchesSearch($0) }.count
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
@@ -90,7 +90,18 @@ struct CategoryView: View {
                             .font(.app(12, weight: .semibold))
                     }
                 }
+                if category == .startup {
+                    HStack(spacing: 12) {
+                        NoteBanner(text: String(localized: "Apps that open at login are listed in System Settings.",
+                                                comment: "Note above Startup Items; System Settings is the macOS app"))
+                        Button("Open Settings") {
+                            if let url = StartupScanner.settingsURL { NSWorkspace.shared.open(url) }
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                    }
+                }
                 content(result, items: items)
+                if !result.facts.isEmpty { SystemFactsList(facts: result.facts) }
             }
             .padding(28)
             .frame(maxWidth: 980)
@@ -232,16 +243,17 @@ struct CategoryView: View {
 
     private var rescanHelp: String {
         switch category {
-        case .projects, .worktrees, .largeFiles, .duplicates:
+        case .projects, .worktrees, .toolchains, .largeFiles, .duplicates:
             String(localized: """
-                Scans the scan folders again; Project Builds, Git Worktrees, Large Files and Duplicates refresh together
+                Scans the scan folders again; Project Builds, Git Worktrees, Old Tool Versions, Large Files and \
+                Duplicates refresh together
                 """)
         default: String(localized: "Scans only \(category.title) again")
         }
     }
 
     private func filtered(_ items: [CleanupItem]) -> [CleanupItem] {
-        let minimum = category == .trash ? 0 : sizeFilter.minimumBytes
+        let minimum = category.ignoresSizeFilter ? 0 : sizeFilter.minimumBytes
         return items.filter { $0.size >= minimum && matchesSearch($0) }
     }
 
@@ -250,6 +262,52 @@ struct CategoryView: View {
         guard !query.isEmpty else { return true }
         return item.title.localizedCaseInsensitiveContains(query) || item.detail.localizedCaseInsensitiveContains(query)
             || (item.badge?.localizedCaseInsensitiveContains(query) ?? false)
+    }
+}
+
+/// What System Data consists of, under the rows that can go. A part another section cleans opens it.
+private struct SystemFactsList: View {
+    @Environment(AppModel.self) private var model
+    let facts: [SystemFact]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("What else is in System Data").font(.app(15, weight: .bold)).padding(.top, 6)
+            VStack(spacing: 0) {
+                ForEach(facts) { fact in
+                    if let category = fact.category {
+                        Button { model.navigate(to: .category(category)) } label: { row(fact) }.buttonStyle(.plain)
+                    } else {
+                        row(fact)
+                    }
+                    if fact.id != facts.last?.id { Divider().padding(.leading, 46) }
+                }
+            }
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .shadow(color: .black.opacity(0.05), radius: 12, y: 4)
+        }
+    }
+
+    private func row(_ fact: SystemFact) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: fact.systemImage).foregroundStyle(Theme.accent).frame(width: 20)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(fact.title).font(.app(13.5, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(fact.detail).font(.app(11.5)).foregroundStyle(Theme.secondaryText)
+            }
+            Spacer(minLength: 12)
+            Text(fact.bytes?.formattedBytes ?? "—")
+                .font(.appNumber(13.5, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .monospacedDigit()
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.secondaryText.opacity(0.6))
+                .opacity(fact.category == nil ? 0 : 1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
     }
 }
 
@@ -301,7 +359,7 @@ private struct ItemRow: View {
             }
             Spacer(minLength: 12)
             if item.removal != .emptyTrash { SafetyBadge(item: item) }
-            Text(item.size.formattedBytes)
+            Text(item.size > 0 ? item.size.formattedBytes : "—")
                 .font(.appNumber(13.5, weight: .semibold))
                 .foregroundStyle(selected ? Theme.accentDeep : Theme.text)
                 .monospacedDigit()
@@ -365,6 +423,15 @@ private struct ItemRow: View {
             }
             Divider()
         }
+        if let uninstaller = item.uninstaller {
+            Button("Show Its Uninstaller") { SystemAccess.reveal(uninstaller) }
+        }
+        if !item.systemFiles.isEmpty {
+            Button("Show Files in /Library") {
+                NSWorkspace.shared.activateFileViewerSelecting(item.systemFiles.map(URL.init(fileURLWithPath:)))
+            }
+        }
+        if item.uninstaller != nil || !item.systemFiles.isEmpty { Divider() }
         if item.canMoveToAnotherDisk {
             Button("Move to Another Disk…") { chooseDiskAndMove() }
                 .disabled(model.move != nil || model.cleanup != nil || model.isBusyScanning)

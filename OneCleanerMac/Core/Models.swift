@@ -14,20 +14,24 @@ enum CleanerGroup: String, CaseIterable, Sendable {
 }
 
 enum CategoryID: String, CaseIterable, Identifiable, Sendable {
-    case projects, worktrees, xcode, simulators, android, packageCaches, editors, docker, aiModels, aiAgents
-    case apps, leftovers, appCaches, logs, browserCaches, installers, oldDownloads, temporary, largeFiles, duplicates
-    case devices, trash
+    case projects, worktrees, xcode, simulators, android, packageCaches, toolchains, editors, docker, aiModels, aiAgents
+    case apps, leftovers, startup, appCaches, logs, browserCaches, mediaCaches, installers, oldDownloads, temporary
+    case largeFiles, duplicates, devices, systemData, trash
 
     var id: String { rawValue }
 
     var group: CleanerGroup {
         switch self {
-        case .projects, .worktrees, .xcode, .simulators, .android, .packageCaches, .editors, .docker, .aiModels,
-             .aiAgents: .developer
-        case .apps, .leftovers, .appCaches, .logs, .browserCaches, .installers, .oldDownloads, .temporary, .largeFiles,
-             .duplicates, .devices, .trash: .everyday
+        case .projects, .worktrees, .xcode, .simulators, .android, .packageCaches, .toolchains, .editors, .docker,
+             .aiModels, .aiAgents: .developer
+        case .apps, .leftovers, .startup, .appCaches, .logs, .browserCaches, .mediaCaches, .installers, .oldDownloads,
+             .temporary, .largeFiles, .duplicates, .devices, .systemData, .trash: .everyday
         }
     }
+
+    /// Rows here matter whatever they weigh (a login agent is a few KB, a snapshot's size isn't known), so the size
+    /// filter leaves them alone.
+    var ignoresSizeFilter: Bool { self == .trash || self == .startup || self == .systemData }
 
     var title: String {
         switch self {
@@ -40,6 +44,8 @@ enum CategoryID: String, CaseIterable, Identifiable, Sendable {
         case .android: "Android"
         case .packageCaches: String(localized: "Package Caches",
             comment: "Category: download caches of npm, Homebrew, pip, CocoaPods and similar tools")
+        case .toolchains: String(localized: "Old Tool Versions",
+            comment: "Category: old versions of Node.js, Python, Ruby, Java, Rust and Flutter kept by version managers")
         case .editors: String(localized: "Editors",
             comment: "Category: caches of code editors (VS Code, Cursor, JetBrains IDEs)")
         case .docker: "Docker"
@@ -51,10 +57,14 @@ enum CategoryID: String, CaseIterable, Identifiable, Sendable {
             comment: "Category: installed apps that can be removed with their data")
         case .leftovers: String(localized: "Removed Apps' Leftovers",
             comment: "Category: data left in the Library by apps that are no longer installed")
+        case .startup: String(localized: "Startup Items",
+            comment: "Category: agents that start in the background when the person logs in")
         case .appCaches: String(localized: "App Caches", comment: "Category: caches apps keep in the Library")
         case .logs: String(localized: "Logs", comment: "Category: diagnostic logs and crash reports")
         case .browserCaches: String(localized: "Browser Caches",
             comment: "Category: cached web pages and images of browsers")
+        case .mediaCaches: String(localized: "Media & Games",
+            comment: "Category: caches of video editors, games and messengers' media (Adobe, DaVinci Resolve, Steam, Telegram)")
         case .installers: String(localized: "Installers",
             comment: "Category: disk images and installer packages in Downloads and Desktop")
         case .oldDownloads: String(localized: "Old Downloads",
@@ -66,6 +76,8 @@ enum CategoryID: String, CaseIterable, Identifiable, Sendable {
             comment: "Category: exact copies of the same file in the home folder")
         case .devices: String(localized: "iPhone & iPad",
             comment: "Category: iPhone and iPad backups and downloaded iOS updates")
+        case .systemData: String(localized: "System Data",
+            comment: "Category: what macOS counts as System Data in its storage settings; use Apple's own wording")
         case .trash: String(localized: "Trash", comment: "Category: the macOS Trash")
         }
     }
@@ -78,21 +90,25 @@ enum CategoryID: String, CaseIterable, Identifiable, Sendable {
         case .simulators: "iphone"
         case .android: "cpu"
         case .packageCaches: "archivebox"
+        case .toolchains: "wrench.and.screwdriver"
         case .editors: "chevron.left.forwardslash.chevron.right"
         case .docker: "shippingbox"
         case .aiModels: "brain"
         case .aiAgents: "sparkles.rectangle.stack"
         case .apps: "square.grid.2x2"
         case .leftovers: "puzzlepiece.extension"
+        case .startup: "power"
         case .appCaches: "square.stack.3d.up"
         case .logs: "doc.text"
         case .browserCaches: "globe"
+        case .mediaCaches: "play.rectangle"
         case .installers: "arrow.down.app"
         case .oldDownloads: "clock.arrow.circlepath"
         case .temporary: "hourglass"
         case .largeFiles: "doc.zipper"
         case .duplicates: "doc.on.doc"
         case .devices: "ipad.and.iphone"
+        case .systemData: "gearshape.2"
         case .trash: "trash"
         }
     }
@@ -137,6 +153,12 @@ enum CategoryID: String, CaseIterable, Identifiable, Sendable {
                 Download caches of npm, Yarn, Homebrew, pip, CocoaPods and other tools. They are downloaded again \
                 when needed. The Maven repository, pnpm store and browser test downloads take longer to get back.
                 """, comment: "Explanation above the Package Caches list. Tool names stay as they are.")
+        case .toolchains:
+            String(localized: """
+                Versions of Node.js, Python, Ruby, Java, Rust and Flutter kept by nvm, pyenv, rustup and other version \
+                managers. Not listed: the newest version of each, and any that your shell, a project in your scan \
+                folders or a virtual environment selects. Packages installed into a version go with it.
+                """, comment: "Explanation above the Old Tool Versions list. Tool names stay as they are.")
         case .editors:
             String(localized: "Caches of VS Code, Cursor and JetBrains IDEs. Settings, extensions and projects stay.",
                 comment: "Explanation above the Editors list")
@@ -173,6 +195,11 @@ enum CategoryID: String, CaseIterable, Identifiable, Sendable {
                 changed in the last \(LeftoversScanner.recentDays) days (something still uses it).
                 """,
                 comment: "Explanation above the Removed Apps' Leftovers list. The placeholder is a number of days.")
+        case .startup:
+            String(localized: """
+                Small programs that start in the background when you log in. Removing one stops it now and at the next \
+                login; its app stays and may add it again. One whose app is gone does nothing useful.
+                """, comment: "Explanation above the Startup Items list")
         case .appCaches:
             String(localized: """
                 Temporary data apps keep to work faster. Apps recreate it; quit them before cleaning. Leave Apple \
@@ -183,6 +210,11 @@ enum CategoryID: String, CaseIterable, Identifiable, Sendable {
         case .browserCaches:
             String(localized: "Cached pages and images. Cookies, history, passwords and open tabs are not touched.",
                 comment: "Explanation above the Browser Caches list")
+        case .mediaCaches:
+            String(localized: """
+                Previews, render files and downloads that video editors, games and messengers keep to work faster. \
+                Your projects, saved games and chats stay. Quit the app before cleaning.
+                """, comment: "Explanation above the Media & Games list")
         case .installers:
             String(localized: "Disk images and installer packages in Downloads and Desktop. Keep the ones you need offline.",
                 comment: "Explanation above the Installers list")
@@ -218,6 +250,11 @@ enum CategoryID: String, CaseIterable, Identifiable, Sendable {
                 iPhone and iPad backups made by Finder, and downloaded iOS updates. A backup may be the only copy of \
                 a device's data: remove it only if you have a newer one or iCloud Backup.
                 """, comment: "Explanation above the iPhone & iPad list. iCloud Backup is Apple's feature name.")
+        case .systemData:
+            String(localized: """
+                macOS puts everything it has no other name for under System Data: caches, logs, snapshots, downloads of \
+                its own. Some of it you can remove here, some in other sections, and the rest macOS manages itself.
+                """, comment: "Explanation above the System Data list; use Apple's own wording for System Data")
         case .trash:
             String(localized: "Files in the Trash still take space until the Trash is emptied.",
                 comment: "Explanation above the Trash list")
@@ -255,6 +292,16 @@ struct FileTarget: Hashable, Sendable {
     var gitLockFile: String?
     /// Apps (bundle identifiers or lowercased names) that use this path: it isn't removed while one of them runs.
     var usedWhileRunning: [String] = []
+    /// A cache: it isn't removed while an app of these identifiers or names runs (`RunningApps`).
+    var cacheOwners: [String] = []
+    /// A build folder without key files at the scan: one that appeared since then stops the removal.
+    var holdsNoKeys = false
+    /// A program or its version: not removed while a process runs from it or names it (`BuildActivity`).
+    var checksProcesses = false
+    /// An old version of a tool: not removed when something selects it now or the newer one is gone.
+    var oldVersion: OldVersion?
+
+    enum OldVersion { case toolchain, agent }
 
     init?(path: String) {
         var info = stat()
@@ -312,6 +359,8 @@ enum Removal: Hashable, Sendable {
     /// `lastUsed`: simctl's "last used" mark at the scan; a device booted since then has new data and stays.
     case simulatorDevice(udid: String, lastUsed: String? = nil)
     case simulatorRuntime(id: String)
+    /// Time Machine's local snapshots by their dates (`2026-12-31-150422`), removed by `tmutil`.
+    case localSnapshots([String])
     /// The Trash itself: emptied with its own button, never through selection.
     case emptyTrash
 
@@ -319,7 +368,7 @@ enum Removal: Hashable, Sendable {
     var isPermanent: Bool {
         switch self {
         case .trash, .emptyTrash: false
-        case .docker, .simulatorDevice, .simulatorRuntime: true
+        case .docker, .simulatorDevice, .simulatorRuntime, .localSnapshots: true
         }
     }
 
@@ -333,7 +382,8 @@ enum Removal: Hashable, Sendable {
         case .docker(.buildCache): 4
         case .simulatorDevice: 5
         case .simulatorRuntime: 6
-        case .emptyTrash: 7
+        case .localSnapshots: 7
+        case .emptyTrash: 8
         }
     }
 
@@ -367,8 +417,14 @@ struct CleanupItem: Identifiable, Hashable, Sendable {
     var duplicateGroup: String?
     /// Duplicates: the oldest copy of its set.
     var isOldestCopy = false
+    /// Applications: what stays in /Library when the app goes (helpers for all users); shown, never removed.
+    var systemFiles: [String] = []
+    /// Applications: the vendor's own uninstaller, which also removes what 1Cleaner can't reach.
+    var uninstaller: String?
 
     var isSelectable: Bool { lockedReason == nil && removal != .emptyTrash }
+    /// macOS doesn't tell how much space it holds.
+    var isUnmeasured: Bool { if case .localSnapshots = removal { true } else { false } }
     var revealPath: String? { removal.paths.first }
     /// A git worktree stays where git recorded it: moved elsewhere, its repository would lose track of it.
     var canMoveToAnotherDisk: Bool { revealPath != nil && lockedReason == nil && category != .worktrees }
@@ -379,6 +435,20 @@ struct ScanOutput: Sendable {
     var notes: [String] = []
     /// Neutral information shown above the list, e.g. where Docker's space goes.
     var summary: String?
+    /// System Data: the parts it consists of.
+    var facts: [SystemFact] = []
+}
+
+/// One part of System Data: how much it takes and who can make it smaller.
+struct SystemFact: Identifiable, Sendable {
+    let id: String
+    let title: String
+    let detail: String
+    let systemImage: String
+    /// Nil when 1Cleaner can't measure it.
+    var bytes: Int64?
+    /// The section that cleans it, if there is one.
+    var category: CategoryID?
 }
 
 struct CategoryResult: Sendable {
@@ -388,6 +458,7 @@ struct CategoryResult: Sendable {
     var items: [CleanupItem] = []
     var notes: [String] = []
     var summary: String?
+    var facts: [SystemFact] = []
 
     /// What cleaning everything here can free. Duplicates: one copy of each set always stays, so it doesn't count.
     var totalSize: Int64 {

@@ -50,7 +50,24 @@ final class StatsStore {
         var history: [CleanupRecord] = []
     }
 
+    /// Folder sizes of one Storage analysis, for "What grew".
+    struct FolderSizes: Codable, Sendable {
+        let date: Date
+        /// Without Full Disk Access some folders aren't read, so only analyses with the same access compare.
+        let fullDiskAccess: Bool
+        let sizes: [String: Int64]
+        /// Folders smaller than this aren't among them.
+        let floor: Int64
+    }
+
+    /// The last analysis of an earlier day and the latest one.
+    private struct FolderHistory: Codable, Sendable {
+        var earlier: FolderSizes?
+        var latest: FolderSizes
+    }
+
     static let historyLimit = 30
+    private static let foldersKey = "folderSizes"
     private static let key = "usageStats"
     private let defaults: UserDefaults
 
@@ -84,6 +101,31 @@ final class StatsStore {
             notMeasured: report.notMeasured
         )
         save()
+    }
+
+    /// Compares the folders with the last analysis of an earlier day, and remembers them for the next one.
+    func compareFolders(_ report: StorageReport) async -> StorageReport.Growth? {
+        let (saved, growth) = await Self.compare(report, with: defaults.data(forKey: Self.foldersKey))
+        if let saved { defaults.set(saved, forKey: Self.foldersKey) }
+        return growth
+    }
+
+    /// Thousands of paths: off the main actor.
+    @concurrent
+    private nonisolated static func compare(_ report: StorageReport, with saved: Data?) async -> (Data?, StorageReport.Growth?) {
+        let sorted = report.folderSizes.sorted { $0.value > $1.value }
+        let now = FolderSizes(
+            date: report.date, fullDiskAccess: report.measuredWithFullDiskAccess,
+            sizes: Dictionary(uniqueKeysWithValues: sorted.prefix(StorageAnalyzer.comparedFolders).map { ($0.key, $0.value) }),
+            floor: sorted.dropFirst(StorageAnalyzer.comparedFolders).first?.value ?? StorageAnalyzer.comparedFolder
+        )
+        let history = saved.flatMap { try? JSONDecoder().decode(FolderHistory.self, from: $0) }
+        var earlier = history?.earlier
+        if let latest = history?.latest, !Calendar.current.isDate(latest.date, inSameDayAs: now.date) { earlier = latest }
+        let data = try? JSONEncoder().encode(FolderHistory(earlier: earlier, latest: now))
+        guard let earlier, earlier.fullDiskAccess == now.fullDiskAccess else { return (data, nil) }
+        return (data, StorageReport.Growth(since: earlier.date,
+                                           folders: StorageAnalyzer.growth(from: earlier.sizes, to: now.sizes, floor: earlier.floor)))
     }
 
     func recordCleanup(movedToTrash: Int64, removedByTools: Int64, items: Int) {

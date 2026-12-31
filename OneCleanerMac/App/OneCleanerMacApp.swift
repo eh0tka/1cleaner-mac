@@ -25,7 +25,6 @@ struct OneCleanerMacApp: App {
                     model.navigate(to: .about)
                     model.checkForUpdates()
                 }
-                Button("Support the Developer…") { model.support = .manual }
             }
             CommandMenu("Scan") {
                 Button("Scan") { model.startScan() }
@@ -83,8 +82,6 @@ enum DebugLaunch {
         }
         if defaults.bool(forKey: "autoScan") { model.startScan() }
         if defaults.bool(forKey: "analyzeStorage") { model.analyzeStorage() }
-        // `-openSupport YES`: opens the Support sheet, to check it in a real window.
-        if defaults.bool(forKey: "openSupport") { model.support = .manual }
         if let raw = defaults.string(forKey: "rescanCategory"), let category = CategoryID(rawValue: raw) {
             model.rescan(category)
         }
@@ -219,16 +216,6 @@ enum DebugLaunch {
                 .write(to: URL(fileURLWithPath: "\(directory)/confirm.png"))
         }
         model.closeCleanup()
-        // The Support sheet as it opens after a cleanup.
-        model.support = .afterCleanup(freed: 12_400_000_000)
-        try? await Task.sleep(for: .milliseconds(1200))
-        if let sheet = NSApp.windows.compactMap(\.attachedSheet).first, let view = sheet.contentView,
-           let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-            view.cacheDisplay(in: view.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?
-                .write(to: URL(fileURLWithPath: "\(directory)/support.png"))
-        }
-        model.support = nil
         }
 
         for category in CategoryID.allCases {
@@ -237,6 +224,7 @@ enum DebugLaunch {
             summary += "\(category.rawValue): \(result.items.count) items, \(result.totalSize.formattedBytes), "
                 + "selected \(selected.formattedBytes)\n"
             for note in result.notes { summary += "  note: \(note)\n" }
+            for fact in result.facts { summary += "  fact: \(fact.title) \(fact.bytes?.formattedBytes ?? "—") · \(fact.detail)\n" }
             // `-openCategory <id>` lists that category in full.
             let full = UserDefaults.standard.string(forKey: "openCategory") == category.rawValue
             for item in result.items.prefix(full ? 1000 : 8) {
@@ -263,6 +251,10 @@ enum DebugLaunch {
                         }
                     }
                 }
+            }
+            if let growth = report.growth {
+                summary += "grew since \(growth.since): \(growth.folders.count)\n"
+                for folder in growth.folders { summary += "  - \(PathDisplay.abbreviated(folder.path)) +\(folder.bytes.formattedBytes)\n" }
             }
             summary += "large folders: \(report.largeFolders.count)\n"
             for folder in report.largeFolders.prefix(30) {

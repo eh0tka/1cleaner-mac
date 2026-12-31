@@ -352,6 +352,53 @@ enum DemoData {
                                                comment: "Fact in a device backup's detail line; %@ is a date"),
                  size: 48_200 * MB, days: 380),
         ]
+        out[.toolchains] = [
+            item(.toolchains, "Rust 1.75.0", badge: "rustup", path: ".rustup/toolchains/1.75.0-aarch64-apple-darwin", size: 1_310 * MB, days: 420),
+            item(.toolchains, "Node.js 16.20.2", badge: "nvm", path: ".nvm/versions/node/v16.20.2",
+                 detail: "~/.nvm/versions/node/v16.20.2 · "
+                     + String(localized: "\(3) global packages go with it",
+                              comment: "Fact in an Old Tool Versions row: npm packages installed globally into this Node.js version"),
+                 size: 214 * MB, days: 510),
+            item(.toolchains, "Python 3.9.18", badge: "pyenv", path: ".pyenv/versions/3.9.18", size: 388 * MB, days: 330),
+        ]
+        out[.mediaCaches] = [
+            item(.mediaCaches, String(localized: "DaVinci Resolve render cache", comment: "Row title"), path: "Movies/CacheClip",
+                 detail: String(localized: "Rendered again the next time you play the timeline", comment: "Row detail"),
+                 size: 18_700 * MB, days: 25),
+            item(.mediaCaches, String(localized: "Adobe media cache", comment: "Row title"),
+                 path: "Library/Application Support/Adobe/Common/Media Cache Files",
+                 detail: String(localized: "Premiere Pro and After Effects make it again when a project opens", comment: "Row detail"),
+                 size: 9_420 * MB, days: 12),
+            item(.mediaCaches, String(localized: "Steam caches", comment: "Row title"),
+                 path: "Library/Application Support/Steam/appcache/httpcache",
+                 detail: String(localized: "Pictures, pages and shaders; games and saves stay", comment: "Row detail"),
+                 size: 1_260 * MB, days: 40),
+        ]
+        let atLogin = String(localized: "starts at login", comment: "Fact in a Startup Items row's detail line")
+        out[.startup] = [
+            item(.startup, "Old Backup Tool",
+                 badge: String(localized: "App is gone", comment: "Badge of a startup item whose program no longer exists"),
+                 path: "Library/LaunchAgents/com.example.backuptool.plist",
+                 detail: atLogin + " · /Applications/Old Backup Tool.app/Contents/MacOS/agent", size: 4_096, safety: .safe),
+            item(.startup, "Notes Sync", path: "Library/LaunchAgents/com.example.notes.sync.plist",
+                 detail: atLogin + " · /Applications/Notes Sync.app/Contents/MacOS/Notes Sync", size: 4_096, safety: .askAI),
+        ]
+        out[.systemData] = [
+            CleanupItem(id: "demo:snapshots", category: .systemData,
+                        title: String(localized: "Time Machine snapshots on this Mac (\(6))",
+                                      comment: "System Data row title; %lld is the number of snapshots"),
+                        detail: String(localized: "Let you restore recent files without the backup disk; macOS also deletes them itself after a day",
+                                       comment: "System Data row detail for Time Machine's local snapshots"),
+                        size: 0, removal: .localSnapshots([]), safetyLevel: .askAI),
+            item(.systemData, "Install macOS Tahoe", path: "/Applications/Install macOS Tahoe.app",
+                 detail: String(localized: "macOS installer; Apple offers it for download again", comment: "System Data row detail"),
+                 size: 17_200 * MB, days: 90),
+            item(.systemData, String(localized: "Wallpaper and screen saver videos (\(4))",
+                                     comment: "System Data row title; %lld is the number of downloaded aerial videos"),
+                 path: "Library/Application Support/com.apple.wallpaper/aerials/videos",
+                 detail: String(localized: "macOS downloads the one you use again", comment: "System Data row detail for aerial videos"),
+                 size: 2_140 * MB),
+        ]
         out[.trash] = [CleanupItem(id: "trash", category: .trash, title: String(localized: "Trash", comment: "Category: the macOS Trash"),
                                    detail: String(localized: "\(1_284) files", comment: "Detail of the Trash row; %lld is the number of files"),
                                    size: 2_640 * MB, removal: .emptyTrash)]
@@ -361,6 +408,17 @@ enum DemoData {
             results[category] = CategoryResult(state: .done, items: items)
         }
         results[.simulators]?.items.sort { $0.size > $1.size }
+        results[.systemData]?.facts = [
+            SystemFact(id: "runtimes", title: String(localized: "iOS versions for simulators", comment: "Part of System Data"),
+                       detail: String(localized: "Remove the ones you don't use in Simulators", comment: "Part of System Data; Simulators is a section"),
+                       systemImage: "iphone", bytes: 24_300 * MB, category: .simulators),
+            SystemFact(id: "assets", title: String(localized: "Siri, Apple Intelligence, dictionaries and fonts", comment: "Part of System Data"),
+                       detail: String(localized: "macOS downloads and protects them; no app can remove them", comment: "Part of System Data"),
+                       systemImage: "waveform", bytes: 12_500 * MB),
+            SystemFact(id: "logs", title: String(localized: "System log", comment: "Part of System Data"),
+                       detail: String(localized: "macOS deletes the oldest entries itself", comment: "Part of System Data"),
+                       systemImage: "doc.text", bytes: 2_500 * MB),
+        ]
         return results
     }
 
@@ -374,6 +432,11 @@ enum DemoData {
             .mail: 9_800 * MB, .appData: 71_500 * MB, .trash: 2_640 * MB, .other: 34_700 * MB,
         ]
         report.diskUsed = 582_280 * MB
+        report.growth = StorageReport.Growth(since: ago(days: 7), folders: [
+            StorageReport.FileUsage(path: home + "/Library/Developer/Xcode/DerivedData", bytes: 9_800 * MB),
+            StorageReport.FileUsage(path: home + "/Movies/CacheClip", bytes: 6_300 * MB),
+            StorageReport.FileUsage(path: home + "/.claude/projects", bytes: 1_450 * MB),
+        ])
         func folder(_ path: String, _ bytes: Int64, _ count: Int, sub: [(String, Int64, Int)] = []) -> StorageReport.FolderUsage {
             var usage = StorageReport.FolderUsage(path: home + "/" + path, bytes: bytes, files: [], fileCount: count)
             for (name, size, files) in sub {

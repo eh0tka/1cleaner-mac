@@ -22,7 +22,7 @@ struct CleanupSheet: View {
             Button("Remove for Good and Clean", role: .destructive) { model.startCleanup() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Docker and Xcode remove these items without the Trash. This can't be undone.")
+            Text("Docker, Xcode or macOS removes these items without the Trash. This can't be undone.")
         }
         .confirmationDialog("Empty the Trash?", isPresented: $confirmEmptyTrash) {
             Button("Empty Trash", role: .destructive) { model.emptyTrash() }
@@ -39,7 +39,8 @@ struct CleanupSheet: View {
 
     private var confirmation: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Clean \(session.items.reduce(0) { $0 + $1.size }.formattedBytes)?")
+            let size = session.items.reduce(0) { $0 + $1.size }
+            (size > 0 ? Text("Clean \(size.formattedBytes)?") : Text("Clean \(session.items.count) items?"))
                 .font(.app(22, weight: .bold))
             let risky = session.items.filter { $0.safety == .risky }
             if !risky.isEmpty {
@@ -61,9 +62,9 @@ struct CleanupSheet: View {
                 summary(
                     title: "Remove for good",
                     subtitle: session.extraContainers == 0
-                        ? String(localized: "Docker and Xcode remove these themselves. This can't be undone.")
+                        ? String(localized: "Docker, Xcode or macOS removes these itself. This can't be undone.")
                         : String(localized: """
-                            Docker and Xcode remove these themselves. This can't be undone. Docker also removes \
+                            Docker, Xcode or macOS removes these itself. This can't be undone. Docker also removes \
                             \(session.extraContainers) stopped containers of the selected images.
                             """),
                     items: session.permanentItems,
@@ -89,7 +90,7 @@ struct CleanupSheet: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title).font(.app(15, weight: .bold)).foregroundStyle(color)
                     Spacer()
-                    Text(items.reduce(0) { $0 + $1.size }.formattedBytes)
+                    Text(size(of: items))
                         .font(.appNumber(15))
                         .foregroundStyle(color)
                 }
@@ -104,13 +105,18 @@ struct CleanupSheet: View {
                             .font(.app(12))
                             .foregroundStyle(Theme.secondaryText)
                         Spacer()
-                        Text(group.reduce(0) { $0 + $1.size }.formattedBytes)
+                        Text(size(of: group))
                             .font(.appNumber(12.5, weight: .semibold))
                             .monospacedDigit()
                     }
                 }
             }
         }
+    }
+
+    private func size(of items: [CleanupItem]) -> String {
+        let size = items.reduce(0) { $0 + $1.size }
+        return size > 0 ? size.formattedBytes : "—"
     }
 
     // MARK: Running
@@ -151,10 +157,17 @@ struct CleanupSheet: View {
                         resultLine("Moved to the Trash", session.movedToTrash)
                     }
                     if session.removedByTools > 0 {
-                        resultLine("Removed by Docker and Xcode", session.removedByTools)
+                        resultLine("Removed for good", session.removedByTools)
+                    }
+                    ForEach(session.removedUnmeasured) { item in
+                        HStack {
+                            Text(item.title).font(.app(13))
+                            Spacer()
+                            Text("Removed for good").font(.app(13, weight: .semibold))
+                        }
                     }
                     if let before = session.freeBefore, let after = session.freeAfter {
-                        Divider()
+                        if session.movedToTrash > 0 || session.removedByTools > 0 || !session.removedUnmeasured.isEmpty { Divider() }
                         HStack {
                             Text("Free space").font(.app(13))
                             Spacer()
@@ -172,6 +185,12 @@ struct CleanupSheet: View {
             }
             if session.trashEmptied {
                 NoteBanner(text: String(localized: "The Trash is empty."))
+                if session.freedLess {
+                    NoteBanner(text: String(localized: """
+                        Less space came back than the files took. macOS may still hold some of it, for example in Time \
+                        Machine snapshots, and frees it when it's needed.
+                        """))
+                }
             }
             if !session.failures.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {

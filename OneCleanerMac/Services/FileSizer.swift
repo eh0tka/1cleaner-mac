@@ -19,7 +19,10 @@ enum FileSizer {
         var latestChangeDate: Date { Date(timeIntervalSince1970: TimeInterval(latestChange)) }
     }
 
-    static func measure(_ path: String, progress: ScanProgress? = nil) -> Measurement {
+    /// `file` sees every regular file on the way, so a caller that looks for something inside needs no second walk.
+    static func measure(
+        _ path: String, progress: ScanProgress? = nil, file: (UnsafeMutablePointer<FTSENT>) -> Void = { _ in }
+    ) -> Measurement {
         var result = Measurement()
         var seenLinks = Set<FileKey>()
         var visited = 0
@@ -41,7 +44,10 @@ enum FileSizer {
                     break
                 }
                 result.bytes += Int64(stat.st_blocks) * 512
-                if Int32(entry.pointee.fts_info) == FTS_F { result.logicalBytes += Int64(stat.st_size) }
+                if Int32(entry.pointee.fts_info) == FTS_F {
+                    result.logicalBytes += Int64(stat.st_size)
+                    file(entry)
+                }
                 result.files += 1
                 result.latestChange = max(result.latestChange, Int(stat.st_mtimespec.tv_sec), Int(stat.st_ctimespec.tv_sec))
             case FTS_D:
@@ -114,6 +120,12 @@ enum FileInfo {
     static func exists(_ path: String) -> Bool {
         var info = stat()
         return lstat(path, &info) == 0
+    }
+
+    /// Really not there, unlike a path that only can't be checked.
+    static func isMissing(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) != 0 && errno == ENOENT
     }
 
     static func isDirectory(_ path: String) -> Bool {

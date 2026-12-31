@@ -16,6 +16,41 @@ struct DiskSpace: Sendable, Equatable {
               let available = values.volumeAvailableCapacityForImportantUsage else { return nil }
         return DiskSpace(total: Int64(total), available: available)
     }
+
+    /// Space that is free right now, without what macOS could still purge: what a cleanup's before and after compare
+    /// (purgeable space comes and goes on its own).
+    static func freeNow() async -> Int64? {
+        await Task.detached {
+            (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityKey]))?
+                .volumeAvailableCapacity.map(Int64.init)
+        }.value
+    }
+}
+
+/// Running apps that own a cache folder, matched the same way at the scan and right before removal.
+struct RunningApps: Sendable {
+    private let apps: [(id: String, name: String, title: String)]
+
+    /// Only apps a person can quit: background parts of macOS (Siri) and helpers always run.
+    static func now() -> RunningApps {
+        RunningApps(apps: NSWorkspace.shared.runningApplications.compactMap { app in
+            let id = app.bundleIdentifier?.lowercased() ?? ""
+            guard app.activationPolicy == .regular || app.activationPolicy == .accessory && !id.hasPrefix("com.apple."),
+                  let title = app.localizedName else { return nil }
+            return (id, title.lowercased(), title)
+        })
+    }
+
+    /// Cache folders are named by the app's identifier (`com.tinyspeck.slackmacgap`) or by its name (`Slack`).
+    /// One ending in `*` stands for every identifier or name that starts like it.
+    func title(ofOwners owners: [String]) -> String? {
+        owners.lazy.map { $0.lowercased() }.compactMap { owner in
+            apps.first { app in
+                owner.hasSuffix("*") ? app.id.hasPrefix(owner.dropLast()) || app.name.hasPrefix(owner.dropLast())
+                    : app.id == owner || app.name == owner
+            }?.title
+        }.first
+    }
 }
 
 enum SystemAccess {

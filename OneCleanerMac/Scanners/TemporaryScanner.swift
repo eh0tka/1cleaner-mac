@@ -21,9 +21,15 @@ struct TemporaryScanner: Scanner {
     }
 
     /// This user's macOS temp folder (`/private/var/folders/…/T`).
-    static var userTempFolder: String? {
+    static var userTempFolder: String? { userFolder(_CS_DARWIN_USER_TEMP_DIR) }
+
+    /// Compiled system headers clang shares between builds (`/private/var/folders/…/C/clang`), the one part of this
+    /// user's system cache folder that may go: the rest is macOS's own.
+    static var clangModules: String? { userFolder(_CS_DARWIN_USER_CACHE_DIR).map { $0 + "/clang" } }
+
+    private static func userFolder(_ name: Int32) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-        guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) > 0 else { return nil }
+        guard confstr(name, &buffer, buffer.count) > 0 else { return nil }
         let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
         return canonical(String(decoding: bytes, as: UTF8.self))
     }
@@ -136,7 +142,8 @@ struct TemporaryScanner: Scanner {
             var looseFiles: [String] = []
             // macOS's own temp entries (com.apple.*, NSIRD_*) are managed by the system.
             for child in FileInfo.children(folder)
-            where !child.hasPrefix(".") && !child.hasPrefix("com.apple.") && !child.hasPrefix("NSIRD_") {
+            where !child.hasPrefix(".") && !child.hasPrefix("com.apple.") && !child.hasPrefix("NSIRD_")
+                && !ProtectedData.isSecurityAgent(child) {
                 let path = folder + "/" + child
                 guard let state = isOld(path) else { continue }
                 let isDevice = state.isFolder && isSimulatorDevice(path)

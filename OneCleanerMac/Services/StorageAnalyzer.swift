@@ -116,12 +116,21 @@ struct StorageReport: Sendable {
         let kind: StorageBucket?
     }
 
+    struct Growth: Sendable {
+        let since: Date
+        let folders: [FileUsage]
+    }
+
     var date = Date()
     var totals: [StorageBucket: Int64] = [:]
     /// Per kind, the folders holding it, largest first.
     var folders: [StorageBucket: [FolderUsage]] = [:]
     /// Folders full of small files, largest first; nested ones are listed separately.
     var largeFolders: [LargeFolder] = []
+    /// Size of every folder of `StorageAnalyzer.comparedFolder` or more, a few levels deep, to compare with next time.
+    var folderSizes: [String: Int64] = [:]
+    /// What got bigger since an earlier day, largest first; nil when there is nothing to compare with.
+    var growth: Growth?
     var diskUsed: Int64 = 0
     var notes: [String] = []
     /// False when the report was made without Full Disk Access; Storage then offers to open the setting.
@@ -154,6 +163,38 @@ enum StorageAnalyzer {
     static let largeFolderSmallBytes: Int64 = 100_000_000
     static let largeFolderSmallFiles = 1_000
     static let largeFoldersListed = 100
+    /// Folders remembered for "What grew", down to `comparedDepth` levels below the home folder.
+    static let comparedFolder: Int64 = 50_000_000
+    static let comparedDepth = 5
+    /// The largest ones, so what is kept in the preferences stays small.
+    static let comparedFolders = 2_000
+    /// Growth worth showing.
+    static let notableGrowth: Int64 = 200_000_000
+
+    /// The folders that explain the growth since `earlier`: where a folder grew because of the ones inside it, those are
+    /// listed instead of it, so nothing counts twice. `floor`: a folder that wasn't remembered was smaller than this then,
+    /// so its growth is at least the difference.
+    static func growth(from earlier: [String: Int64], to now: [String: Int64], floor: Int64 = comparedFolder) -> [StorageReport.FileUsage] {
+        func change(_ path: String) -> Int64 { (now[path] ?? 0) - (earlier[path] ?? floor) }
+        var children: [String: [String]] = [:]
+        for path in now.keys { children[(path as NSString).deletingLastPathComponent, default: []].append(path) }
+        func explain(_ path: String) -> [String] {
+            let grown = (children[path] ?? []).filter { change($0) >= notableGrowth }
+            let inside = grown.reduce(0) { $0 + change($1) }
+            return !grown.isEmpty && inside * 5 >= change(path) * 4 ? grown.flatMap(explain) : [path]
+        }
+        // Also inside a folder that didn't grow as a whole, since something else there was deleted.
+        let grown = Set(now.keys.filter { change($0) >= notableGrowth })
+        func hasGrownParent(_ path: String) -> Bool {
+            var parent = (path as NSString).deletingLastPathComponent
+            while parent.count > 1 {
+                if grown.contains(parent) { return true }
+                parent = (parent as NSString).deletingLastPathComponent
+            }
+            return false
+        }
+        return grown.filter { !hasGrownParent($0) }.flatMap(explain).map { StorageReport.FileUsage(path: $0, bytes: change($0)) }.sorted { $0.bytes > $1.bytes }
+    }
 
     static func analyze(home: String, fullDiskAccess: Bool, progress: ScanProgress) async -> StorageReport {
         var roots: [(path: String, bucket: StorageBucket?)] = [("/Applications", .apps)]
@@ -175,6 +216,7 @@ enum StorageAnalyzer {
         var seenLinks = Set<Walker.FileKey>()
         for part in parts {
             report.largeFolders += part.largeFolders
+            report.folderSizes.merge(part.folderSizes) { $0 + $1 }
             for (bucket, bytes) in part.totals { report.totals[bucket, default: 0] += bytes }
             for (bucket, byFolder) in part.folders {
                 for (path, usage) in byFolder {
@@ -213,6 +255,7 @@ enum StorageAnalyzer {
         /// Hard-linked files of this root, to count them once across roots.
         var links: [Walker.FileKey: (bucket: StorageBucket, bytes: Int64)] = [:]
         var largeFolders: [StorageReport.LargeFolder] = []
+        var folderSizes: [String: Int64] = [:]
     }
 
     struct Walker: Sendable {
@@ -389,6 +432,11 @@ enum StorageAnalyzer {
                     ))
                 case FTS_DP:
                     guard var tally = tallies.popLast() else { continue }
+                    if tally.bytes >= StorageAnalyzer.comparedFolder, tallies.last?.insidePackage != true,
+                       tally.path.dropFirst(home.count).split(separator: "/").count <= StorageAnalyzer.comparedDepth
+                        || !tally.path.hasPrefix(home + "/") {
+                        part.folderSizes[tally.path] = tally.bytes
+                    }
                     if tally.listable, tally.unlistedSmallBytes >= StorageAnalyzer.largeFolderSmallBytes,
                        tally.unlistedSmallFiles >= StorageAnalyzer.largeFolderSmallFiles,
                        tally.unlistedSmallBytes * 2 >= tally.unlistedBytes {
